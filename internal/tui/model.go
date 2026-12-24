@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/ParallaxNorth/lootbox/internal/state"
+	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -34,6 +35,7 @@ const (
 	modalCreateLootbox
 	modalUnlock
 	modalCombine
+	modalCopy
 	modalHelp
 )
 
@@ -116,6 +118,20 @@ type combineSelectState struct {
 	err        string
 }
 
+type copyField struct {
+	label     string
+	value     string
+	sensitive bool
+}
+
+type copyState struct {
+	fields []copyField
+	cursor int
+	err    string
+}
+
+var clipboardWriteAll = clipboard.WriteAll
+
 // Model is the Bubble Tea model for the lootbox TUI.
 type Model struct {
 	state     *state.State
@@ -146,6 +162,7 @@ type Model struct {
 	createLootbox *createLootboxState
 	unlock        *unlockState
 	combine       *combineSelectState
+	copy          *copyState
 }
 
 // New creates a TUI model for the given state. It opens the workspace rooted
@@ -358,6 +375,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.handleUnlockKey(msg)
 		case modalCombine:
 			return m.handleCombineKey(msg)
+		case modalCopy:
+			return m.handleCopyKey(msg)
 		case modalForm:
 			return m.handleFormKey(msg)
 		default:
@@ -463,6 +482,8 @@ func (m *Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.openAdd()
 	case "c":
 		return m, m.openCombine()
+	case "y":
+		return m, m.openCopy()
 	case "e":
 		return m, m.openEdit()
 	case "enter":
@@ -634,6 +655,7 @@ func (m *Model) closeModal() {
 	m.createLootbox = nil
 	m.unlock = nil
 	m.combine = nil
+	m.copy = nil
 }
 
 func (m *Model) openDeactivate() {
@@ -1101,6 +1123,121 @@ func (m *Model) openCombine() tea.Cmd {
 	m.modal = modalCombine
 	m.combine = &combineSelectState{source: item, candidates: candidates}
 	return nil
+}
+
+func (m *Model) openCopy() tea.Cmd {
+	if m.tab == tabSettings {
+		m.setMessage("No collection entry selected to copy", false)
+		return nil
+	}
+	kind, ok := tabKind(m.tab)
+	if !ok {
+		return nil
+	}
+	item, ok := m.selectedItem()
+	if !ok {
+		return nil
+	}
+	var fields []copyField
+	if kind == state.KindHost {
+		if item.IP != "" {
+			fields = append(fields, copyField{label: "IP", value: item.IP})
+		}
+		if item.URL != "" {
+			fields = append(fields, copyField{label: "URL", value: item.URL})
+		}
+		if item.Note != "" {
+			fields = append(fields, copyField{label: "Note", value: item.Note})
+		}
+	} else {
+		if item.Username != "" {
+			fields = append(fields, copyField{label: "Username", value: item.Username})
+		}
+		if item.Domain != "" {
+			fields = append(fields, copyField{label: "Domain", value: item.Domain})
+		}
+		if item.Password != "" {
+			fields = append(fields, copyField{label: "Password", value: item.Password, sensitive: true})
+		}
+		if item.Hash != "" {
+			fields = append(fields, copyField{label: "Hash", value: item.Hash, sensitive: true})
+		}
+		if item.Note != "" {
+			fields = append(fields, copyField{label: "Note", value: item.Note})
+		}
+	}
+	if len(fields) == 0 {
+		m.setMessage("No filled fields to copy", false)
+		return nil
+	}
+	m.modal = modalCopy
+	m.copy = &copyState{fields: fields}
+	return nil
+}
+
+func (m *Model) handleCopyKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	c := m.copy
+	if c == nil || len(c.fields) == 0 {
+		m.closeModal()
+		return m, nil
+	}
+	switch msg.String() {
+	case "esc":
+		m.closeModal()
+		m.setMessage("Copy cancelled", false)
+	case "up", "k":
+		c.cursor = (c.cursor - 1 + len(c.fields)) % len(c.fields)
+		c.err = ""
+	case "down", "j":
+		c.cursor = (c.cursor + 1) % len(c.fields)
+		c.err = ""
+	case "enter":
+		field := c.fields[c.cursor]
+		if err := clipboardWriteAll(field.value); err != nil {
+			c.err = fmt.Sprintf("clipboard error: %v", err)
+			return m, nil
+		}
+		m.closeModal()
+		m.setMessage(fmt.Sprintf("Copied %s to clipboard", field.label), false)
+	}
+	return m, nil
+}
+
+func (m *Model) copyView() string {
+	c := m.copy
+	if c == nil {
+		return ""
+	}
+	width := m.modalContentWidth()
+	lines := []string{
+		accentStyle.Render("Copy Field"),
+		"",
+		mutedStyle.Render("Select a filled field to copy to the clipboard:"),
+		"",
+	}
+	for i, field := range c.fields {
+		display := field.value
+		if field.sensitive && !m.reveal {
+			display = "••••••••"
+		}
+		display = state.Sanitize(display)
+		prefix := "  "
+		if i == c.cursor {
+			prefix = "▸ "
+		}
+		plain := fmt.Sprintf("%s%-10s %s", prefix, field.label, display)
+		if i == c.cursor {
+			lines = append(lines, selectedStyle.Width(width).Render(padPlain(plain, width)))
+		} else {
+			left := mutedStyle.Render(prefix) + accentStyle.Render(fmt.Sprintf("%-10s", field.label)) + " " + boldTextStyle.Render(display)
+			lines = append(lines, truncate(left, width))
+		}
+	}
+	if c.err != "" {
+		lines = append(lines, "", errorStyle.Render(truncate("✗ "+c.err, width)))
+	}
+	lines = append(lines, "", hintStyle.Render(truncate("↑↓/jk select  ·  enter copy  ·  esc cancel", width)))
+	return modalBox(lines, width)
 }
 
 func (m *Model) handleCombineKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -2229,12 +2366,12 @@ func (m *Model) footerHints() []footerHint {
 		}
 		return []footerHint{
 			{"↑↓", "move"}, {"enter", "use"}, {"←/esc", "back"}, {"?", "help"},
-			{"p", reveal}, {"a", "add"}, {"e", "note"}, {"x", "delete"}, {"q", "quit"},
+			{"y", "copy"}, {"p", reveal}, {"a", "add"}, {"e", "note"}, {"x", "delete"}, {"q", "quit"},
 		}
 	}
 	return []footerHint{
 		{"↑↓", "move"}, {"enter", "use"}, {"←/esc", "back"}, {"?", "help"},
-		{"a", "add"}, {"c", "combine"}, {"e", "note"}, {"x", "delete"}, {"u", "unset"}, {"q", "quit"},
+		{"y", "copy"}, {"a", "add"}, {"c", "combine"}, {"e", "note"}, {"x", "delete"}, {"u", "unset"}, {"q", "quit"},
 	}
 }
 
@@ -2491,6 +2628,7 @@ func (m *Model) helpView() string {
 		{"x, d", "delete"},
 		{"a", "add entry"},
 		{"c", "combine host"},
+		{"y", "copy field"},
 		{"e", "edit note"},
 		{"u", "unset / clear"},
 		{"p", "reveal passwords"},
@@ -2543,6 +2681,8 @@ func (m *Model) View() string {
 			box = m.unlockView()
 		case modalCombine:
 			box = m.combineView()
+		case modalCopy:
+			box = m.copyView()
 		case modalHelp:
 			box = m.helpView()
 		}

@@ -160,6 +160,7 @@ only appears in the focused level.
 | `Tab` / `Shift+Tab`, `1`–`4` | Switch collections (stay at the current focus level) |
 | `a` | Add an entry to the selected collection (list focus) |
 | `c` | Combine an IP-only host with a URL-only host (Hosts list focus) |
+| `y` | Open the Copy popup for the selected entry's filled fields (list focus) |
 | `e` | Edit note (or setting, list focus) |
 | `x` / `d` | Delete entry / clear setting (confirmation required, list focus) |
 | `u` | Unset active entry / clear setting (list focus) |

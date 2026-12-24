@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1250,6 +1251,121 @@ func TestCombineHostsTUI(t *testing.T) {
 	}
 }
 
+func TestCopyFieldPopup(t *testing.T) {
+	m, _ := newTestModel(t, 100, 30)
+	m.state.AddHost("10.10.10.10", "https://web.test", "host note", false)
+	m.state.AddHost("10.10.10.11", "", "", false)
+	if err := m.save(); err != nil {
+		t.Fatal(err)
+	}
+	var copied []string
+	oldClipboard := clipboardWriteAll
+	defer func() { clipboardWriteAll = oldClipboard }()
+	clipboardWriteAll = func(text string) error {
+		copied = append(copied, text)
+		return nil
+	}
+
+	enterList(t, m)
+	view := m.View()
+	if !strings.Contains(view, "y copy") {
+		t.Fatalf("host list footer should show y copy hint:\n%s", view)
+	}
+
+	sendRune(m, 'y')
+	if m.modal != modalCopy || m.copy == nil {
+		t.Fatalf("y should open copy modal")
+	}
+	if len(m.copy.fields) != 3 {
+		t.Fatalf("expected IP/URL/Note fields, got %+v", m.copy.fields)
+	}
+	view = m.View()
+	for _, want := range []string{"Copy Field", "IP", "URL", "Note", "10.10.10.10", "https://web.test", "host note"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("copy modal missing %q:\n%s", want, view)
+		}
+	}
+	requireWidths(t, view, 100)
+
+	// Highlight URL (second field) and copy with Enter.
+	sendRune(m, 'j')
+	sendKey(m, tea.KeyEnter)
+	if m.modal != modalNone {
+		t.Fatalf("copy modal should close after copying")
+	}
+	if len(copied) != 1 || copied[0] != "https://web.test" {
+		t.Fatalf("copied values = %+v", copied)
+	}
+	if m.message != "Copied URL to clipboard" {
+		t.Fatalf("unexpected message %q", m.message)
+	}
+
+	// Second host only has IP filled in; empty fields are omitted and Esc cancels.
+	m.cursors[tabHosts] = 1
+	sendRune(m, 'y')
+	if m.modal != modalCopy || len(m.copy.fields) != 1 || m.copy.fields[0].label != "IP" {
+		t.Fatalf("expected only IP field, got %+v", m.copy)
+	}
+	sendKey(m, tea.KeyEsc)
+	if m.modal != modalNone || m.message != "Copy cancelled" {
+		t.Fatalf("escape should cancel copy: modal=%v msg=%q", m.modal, m.message)
+	}
+
+	// Credential sensitive fields are masked in the popup but real values are copied.
+	m.state.AddCredential("alice", "secret", "HASHVALUE", "CORP", "cred note", false)
+	if err := m.save(); err != nil {
+		t.Fatal(err)
+	}
+	sendRune(m, '2')
+	m.cursors[tabCredentials] = 0
+	sendRune(m, 'y')
+	if m.modal != modalCopy || m.copy == nil {
+		t.Fatalf("expected credential copy modal")
+	}
+	if len(m.copy.fields) != 5 {
+		t.Fatalf("expected 5 credential fields, got %+v", m.copy.fields)
+	}
+	view = m.View()
+	for _, want := range []string{"Username", "Domain", "Password", "Hash", "Note", "alice", "CORP", "••••••••"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("credential copy modal missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "secret") || strings.Contains(view, "HASHVALUE") {
+		t.Fatalf("credential copy modal leaked sensitive values:\n%s", view)
+	}
+	requireWidths(t, view, 100)
+	// Fields: Username, Domain, Password, Hash, Note. Move to Password and copy.
+	sendRune(m, 'j')
+	sendRune(m, 'j')
+	sendKey(m, tea.KeyEnter)
+	if m.modal != modalNone || len(copied) != 2 || copied[1] != "secret" {
+		t.Fatalf("expected Password copied, copied=%+v modal=%v", copied, m.modal)
+	}
+	if m.message != "Copied Password to clipboard" {
+		t.Fatalf("unexpected message %q", m.message)
+	}
+
+	// Clipboard failure keeps popup open with an error.
+	clipboardWriteAll = func(string) error { return errors.New("no clipboard") }
+	sendRune(m, 'y')
+	sendKey(m, tea.KeyEnter)
+	if m.modal != modalCopy || m.copy == nil || !strings.Contains(m.copy.err, "clipboard error") {
+		t.Fatalf("expected clipboard error in modal, modal=%v copy=%+v", m.modal, m.copy)
+	}
+	if view := m.View(); !strings.Contains(view, "clipboard error") {
+		t.Fatalf("copy modal should show clipboard error:\n%s", view)
+	}
+	sendKey(m, tea.KeyEsc)
+
+	// Settings has no collection entry to copy.
+	sendRune(m, '3')
+	sendRune(m, 'y')
+	if m.modal != modalNone || !strings.Contains(m.message, "No collection entry") {
+		t.Fatalf("settings y should show no entry message, modal=%v msg=%q", m.modal, m.message)
+	}
+}
+
 func TestDeactivateAndNukeShortcuts(t *testing.T) {
 	m, statePath := newTestModel(t, 100, 30)
 	m.state.AddHost("10.10.10.10", "", "keep", false)
@@ -1366,7 +1482,7 @@ func TestHelpSmallTerminalAndQuit(t *testing.T) {
 		t.Fatalf("expected help modal")
 	}
 	help := m.View()
-	for _, want := range []string{"Help & keybindings", "switch view", "combine host", "reveal passwords", "deactivate env", "NUKE all data", "close help"} {
+	for _, want := range []string{"Help & keybindings", "switch view", "combine host", "copy field", "reveal passwords", "deactivate env", "NUKE all data", "close help"} {
 		if !strings.Contains(help, want) {
 			t.Fatalf("help missing %q:\n%s", want, help)
 		}
