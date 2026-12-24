@@ -6,8 +6,8 @@ during an engagement:
 
 | Variable | Managed value |
 | --- | --- |
-| `LB_TARGET` | Active target (host, IP, URL) |
-| `LB_DOMAIN` | Active domain / AD domain |
+| `LB_IP` | Active host's IP address (unset if the host has none) |
+| `LB_URL` | Active host's URL/domain (unset if the host has none) |
 | `LB_USER` / `LB_PASS` | Active credential pair |
 | `LHOST` / `LPORT` | Listening host and port for reverse shells |
 
@@ -22,7 +22,7 @@ terminal. It uses a portable JSON store and generated `env.sh` format.
 - Modern, responsive TUI built with [Bubble Tea](https://github.com/charmbracelet/bubbletea)
   and [Lip Gloss](https://github.com/charmbracelet/lipgloss)
 - Full CLI for scripting and dotfile/shell integration
-- Targets, domains, and credentials with notes and active selections
+- Hosts with an IP, URL, or both (plus one-click/IP+URL combining) and credentials with notes and active selections
 - Multiple named lootbox collections (workspaces) with transparent Default behavior
 - Passwords masked in the TUI and CLI by default, revealed on demand with `p` or `--reveal`
 - Optional at-rest encryption with AES-256-GCM and a scrypt-derived passphrase key
@@ -82,9 +82,9 @@ go build -trimpath -o lootbox .
 lootbox
 
 # Or add entries from the CLI
-lootbox target add 10.10.10.10 --note "initial host"
-lootbox target add 10.10.10.25 --note "pivot"
-lootbox domain add corp.local
+lootbox host add 10.10.10.10 --note "initial host"
+lootbox host add --url corp.local --note "web"
+lootbox host add 10.10.10.25 --url web.corp.local
 printf '%s\n' 's3cret!' | lootbox cred add alice --password-stdin --note "found in share"
 lootbox lhost set 10.10.14.20
 lootbox lport set 4444
@@ -94,8 +94,9 @@ eval "$(lootbox env)"
 # or source the generated file:
 # source "${XDG_DATA_HOME:-$HOME/.local/share}/lootbox/env.sh"
 
-echo "$LB_TARGET"   # 10.10.10.10
-echo "$LB_USER"     # alice
+echo "$LB_IP"        # 10.10.10.10 (or unset if the active host has no IP)
+echo "$LB_URL"       # corp.local  (or unset if the active host has no URL)
+echo "$LB_USER"      # alice
 ```
 
 ### Automatic shell refresh
@@ -111,12 +112,13 @@ eval "$(lootbox shell-init bash)"   # or: eval "$(lootbox shell-init zsh)"
 This installs:
 
 - a `lootbox` shell function that runs the real binary and then re-sources the
-  generated env file, so switching lootboxes in the TUI (or via
+  generated env file, so switching hosts/lootboxes in the TUI (or via
   `lootbox workspace use`) refreshes your current terminal as soon as the
   command exits;
-- a prompt hook that picks up lootbox switches made from other terminals;
-- a safe fallback that `unset`s `LB_TARGET`, `LB_DOMAIN`, `LB_USER`, `LB_PASS`,
-  `LHOST`, and `LPORT` when the env file has been removed/deactivated.
+- a prompt hook that picks up changes made from other terminals;
+- a safe fallback that `unset`s `LB_IP`, `LB_URL`, `LB_USER`, `LB_PASS`,
+  `LHOST`, and `LPORT` (plus legacy `LB_TARGET`/`LB_DOMAIN`) when the env file
+  has been removed/deactivated.
 
 The env file is written atomically by `lootbox`, so sourcing it is safe. If you
 change `LOOTBOX_STATE` or `LOOTBOX_ENV_FILE`, re-run the `shell-init` line (or
@@ -140,8 +142,8 @@ Focus is nested between the collection sidebar and the selected collection's
 list:
 
 1. **Collection sidebar (initial focus):** `↑`/`↓` or `k`/`j` selects a
-   collection (Targets, Domains, Credentials, Settings). Press `→`, `l`, or
-   `Enter` to move focus into that collection's list.
+   collection (Hosts, Credentials, Settings). Press `→`, `l`, or `Enter` to
+   move focus into that collection's list.
 2. **Collection list:** `↑`/`↓` or `k`/`j` moves between entries (or settings
    rows). Press `←`, `h`, or `Esc` to go back up to the collection sidebar.
 
@@ -157,6 +159,7 @@ only appears in the focused level.
 | `Esc` | Return from the list to the collection sidebar |
 | `Tab` / `Shift+Tab`, `1`–`4` | Switch collections (stay at the current focus level) |
 | `a` | Add an entry to the selected collection (list focus) |
+| `c` | Combine an IP-only host with a URL-only host (Hosts list focus) |
 | `e` | Edit note (or setting, list focus) |
 | `x` / `d` | Delete entry / clear setting (confirmation required, list focus) |
 | `u` | Unset active entry / clear setting (list focus) |
@@ -170,11 +173,11 @@ Inside forms: `Tab` / `↑` / `↓` moves between fields, `Enter` advances to th
 next field and submits on the last one, `Ctrl+S` saves from any field, and
 `Esc` cancels. Confirmation prompts require `y`; `n` or `Esc` cancels.
 
-**Deactivate (`D`)** clears the active target/domain/credential and
-`LHOST`/`LPORT`, removes the generated `env.sh`, and keeps all stored targets,
-domains, and credentials. **NUKE (`N`)** unsets everything, shreds and removes
-the env file and state store, and permanently deletes all stored loot after you
-type `NUKE` to confirm.
+**Deactivate (`D`)** clears the active host/credential and `LHOST`/`LPORT`,
+removes the generated `env.sh`, and keeps all stored hosts and credentials.
+**NUKE (`N`)** unsets everything, shreds and removes the env file and state
+store, and permanently deletes all stored loot after you type `NUKE` to
+confirm.
 
 The **Settings** view also manages lootbox collections and encryption:
 
@@ -200,7 +203,7 @@ collections, active selections, encryption state, and `LHOST`/`LPORT`.
 ## CLI reference
 
 ```
-lootbox [status|env|tui|target|domain|cred|lhost|lport|workspace|shell-init|encrypt|decrypt|deactivate|nuke]
+lootbox [status|env|tui|host|cred|lhost|lport|workspace|shell-init|encrypt|decrypt|deactivate|nuke]
 ```
 
 With no arguments, `lootbox` starts the TUI.
@@ -221,23 +224,56 @@ lootbox's previously active values. With the `shell-init` integration installed,
 your current terminal refreshes automatically after the command or TUI exits;
 otherwise run `eval "$(lootbox env)"` or open a new shell.
 
-### Collections
+### Hosts
 
-Each of `target`, `domain`, and `cred` supports the same actions:
+A host has an IP address, a URL/domain, or both, plus an optional note.
 
 ```sh
-lootbox target add <value> [--note TEXT] [--active]
-lootbox target list
-lootbox target use <id>
-lootbox target note <id> [text...]
-lootbox target rm <id>
-lootbox target unset
+lootbox host add <value> [--note TEXT] [--active]
+lootbox host add [--ip IP] [--url URL] [--note TEXT] [--active]
+lootbox host list
+lootbox host use <id>
+lootbox host note <id> [text...]
+lootbox host rm <id>
+lootbox host unset
+lootbox host combine <ip-host-id> <url-host-id>
 ```
 
-Credentials use `add <username>` and accept `-p` / `--password` / `--pass`,
-`--password-stdin`, or an interactive hidden prompt if no password flag is
-given. Prefer the hidden prompt or `--password-stdin`: flags are visible in
-shell history and process listings.
+A positional value is classified automatically: a valid IP address goes into
+the IP field, anything else goes into the URL field. You can combine a
+positional value with the other field's flag:
+
+```sh
+lootbox host add 10.10.10.10 --note "initial host"        # IP only
+lootbox host add --url corp.local --note "web"            # URL/domain only
+lootbox host add 10.10.10.10 --url corp.local             # both
+```
+
+Selecting an IP-only host exports `LB_IP` and unsets `LB_URL`; selecting a
+URL-only host exports `LB_URL` and unsets `LB_IP`; selecting a host with both
+exports both.
+
+`host combine` merges an IP-only host with a URL-only host into one host with
+both fields. The IP-only host's id is retained, notes are joined, and an active
+selection follows the merged host. In the TUI, highlight an incomplete host in
+the Hosts list and press `c`, then choose the complementary host and press
+`Enter`.
+
+### Credentials
+
+```sh
+lootbox cred add <username> [--note TEXT] [--active]
+lootbox cred list
+lootbox cred use <id>
+lootbox cred note <id> [text...]
+lootbox cred rm <id>
+lootbox cred unset
+```
+
+Credentials accept `-p` / `--password` / `--pass`, `--password-stdin`, or an
+interactive hidden prompt if no password flag is given. Prefer the hidden
+prompt or `--password-stdin`: flags are visible in shell history and process
+listings.
 
 ```sh
 lootbox cred add alice --note "share"                 # prompts without echo
@@ -252,8 +288,7 @@ them in output (`lootbox status --reveal`, `lootbox cred list --reveal`).
 
 Aliases:
 
-- `target`: `t`, `targets`
-- `domain`: `d`, `domains`
+- `host`: `hosts`
 - `cred`: `c`, `creds`, `credentials`
 - `list`: `ls`
 - `rm`: `remove`, `delete`, `del`
@@ -262,9 +297,10 @@ Aliases:
 - `lhost`: `lh`
 - `lport`: `lp`
 
-The first entry added to a collection becomes active automatically; adding
-more entries leaves the active selection unchanged unless `--active` is used.
-Deleting the active entry clears the active selection.
+The first host/credential added to an empty collection becomes active
+automatically; adding more entries leaves the active selection unchanged
+unless `--active` is used. Deleting the active entry clears the active
+selection.
 
 ### Settings and environment output
 
@@ -302,8 +338,8 @@ eval "$(lootbox nuke --yes --shell)"
 `deactivate` and `nuke` refuse to run in non-interactive mode unless `--yes`
 is passed. On an interactive terminal they prompt for confirmation (`nuke`
 requires typing `NUKE`). `deactivate --shell` and `nuke --shell` print
-`unset LB_TARGET ...` lines to stdout for scripting; normal output is a short
-status message.
+`unset LB_IP ...` (plus legacy `LB_TARGET`/`LB_DOMAIN`) lines to stdout for
+scripting; normal output is a short status message.
 
 `encrypt` uses AES-256-GCM with a key derived from your passphrase via scrypt.
 The passphrase is read from `LOOTBOX_PASSPHRASE_FILE`, `LOOTBOX_PASSPHRASE`,
@@ -353,26 +389,30 @@ is still recommended.
 - New values reject control characters; displayed values and notes are
   sanitized to strip terminal escape sequences from existing or imported data.
 - `env.sh` is removed by `deactivate` and shredded with the store by `nuke`.
+- Legacy `LB_TARGET`/`LB_DOMAIN` variables are explicitly unset by generated
+  env scripts after migrating to `LB_IP`/`LB_URL`.
 - `nuke` can destroy an encrypted store without needing the passphrase.
 - Avoid `--password` on shared machines; use the prompt or `--password-stdin`.
 - Active environment variables and decrypted values necessarily exist in
   process memory while in use; don't run on untrusted machines.
 
-The JSON schema (version 1) is:
+The current JSON schema (version 2) is:
 
 ```json
 {
-  "version": 1,
-  "targets": [{"id": 1, "value": "10.10.10.10", "note": "initial host"}],
-  "active_target": 1,
-  "domains": [],
-  "active_domain": null,
+  "version": 2,
+  "hosts": [{"id": 1, "ip": "10.10.10.10", "url": "corp.local", "note": "initial host"}],
+  "active_host": 1,
   "credentials": [{"id": 1, "username": "alice", "password": "s3cret!", "note": "share"}],
   "active_credential": 1,
   "lhost": "10.10.14.20",
   "lport": "4444"
 }
 ```
+
+Version 1 state files with `targets`/`domains` are migrated automatically on
+load: IP-like targets become IP fields, other targets and domains become URL
+fields, and active target/domain entries are combined when complementary.
 
 ## Development
 

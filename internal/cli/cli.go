@@ -53,7 +53,7 @@ func NewRootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "lootbox",
 		Short:         "Manage pentest environment variables and loot",
-		Long:          "lootbox manages active pentest variables (LB_TARGET, LB_DOMAIN,\nLB_USER/LB_PASS, LHOST, LPORT) through a JSON store, a generated\nshell env file, a CLI, and an interactive TUI.",
+		Long:          "lootbox manages active pentest variables (LB_IP, LB_URL,\nLB_USER/LB_PASS, LHOST, LPORT) through a JSON store, a generated\nshell env file, a CLI, and an interactive TUI.",
 		Version:       version.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -121,8 +121,7 @@ func NewRootCmd() *cobra.Command {
 	}
 	root.AddCommand(tuiCmd)
 
-	root.AddCommand(newCollectionCmd(a, "target", []string{"t", "targets"}, state.KindTarget))
-	root.AddCommand(newCollectionCmd(a, "domain", []string{"d", "domains"}, state.KindDomain))
+	root.AddCommand(newCollectionCmd(a, "host", []string{"hosts"}, state.KindHost))
 	root.AddCommand(newCollectionCmd(a, "cred", []string{"c", "creds", "credentials"}, state.KindCredential))
 
 	root.AddCommand(newSettingCmd(a, "lhost", []string{"lh"}, "LHOST (listening host)", "host/IP to listen on",
@@ -233,6 +232,8 @@ func newCollectionCmd(a *app, name string, aliases []string, kind state.Kind) *c
 		password      string
 		passAlt       string
 		passwordStdin bool
+		ipFlag        string
+		urlFlag       string
 	)
 	addCmd := &cobra.Command{
 		Use:   "add",
@@ -245,8 +246,10 @@ func newCollectionCmd(a *app, name string, aliases []string, kind state.Kind) *c
 		addCmd.Flags().StringVar(&passAlt, "pass", "", "alias for --password")
 		addCmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "read password from stdin")
 	} else {
-		addCmd.Use = "add <value>"
-		addCmd.Args = cobra.ExactArgs(1)
+		addCmd.Use = "add [value]"
+		addCmd.Args = cobra.MaximumNArgs(1)
+		addCmd.Flags().StringVarP(&ipFlag, "ip", "i", "", "IP address")
+		addCmd.Flags().StringVarP(&urlFlag, "url", "u", "", "URL or domain")
 	}
 	addCmd.Flags().StringVar(&note, "note", "", "short note")
 	addCmd.Flags().BoolVar(&activate, "active", false, "select the new entry as active")
@@ -286,7 +289,22 @@ func newCollectionCmd(a *app, name string, aliases []string, kind state.Kind) *c
 			}
 			item, err = a.state.AddCredential(args[0], pw, note, activate)
 		} else {
-			item, err = a.state.AddValue(kind, args[0], note, activate)
+			ip, hostURL := ipFlag, urlFlag
+			if len(args) == 1 {
+				argIP, argURL := state.ClassifyHostValue(args[0])
+				if argIP != "" {
+					if ip != "" {
+						return errors.New("IP address specified both positionally and with --ip")
+					}
+					ip = argIP
+				} else {
+					if hostURL != "" {
+						return errors.New("URL specified both positionally and with --url")
+					}
+					hostURL = argURL
+				}
+			}
+			item, err = a.state.AddHost(ip, hostURL, note, activate)
 		}
 		if err != nil {
 			return err
@@ -399,6 +417,33 @@ func newCollectionCmd(a *app, name string, aliases []string, kind state.Kind) *c
 		},
 	})
 
+	if kind == state.KindHost {
+		cmd.AddCommand(&cobra.Command{
+			Use:   "combine <ip-host-id> <url-host-id>",
+			Short: "Combine an IP-only host with a URL-only host",
+			Args:  cobra.ExactArgs(2),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				idA, err := parseID(args[0])
+				if err != nil {
+					return err
+				}
+				idB, err := parseID(args[1])
+				if err != nil {
+					return err
+				}
+				item, err := a.state.CombineHosts(idA, idB)
+				if err != nil {
+					return err
+				}
+				if err := state.Save(a.state, a.statePath); err != nil {
+					return err
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Combined hosts into #%d: %s\n", item.ID, a.describe(kind, item))
+				return err
+			},
+		})
+	}
+
 	return cmd
 }
 
@@ -438,28 +483,29 @@ func cmdStatus(w io.Writer, a *app) error {
 	if _, err := fmt.Fprintf(w, "State: %s\nEnv:   %s\n\n", state.Sanitize(a.statePath), state.Sanitize(state.EnvFilePath(a.statePath))); err != nil {
 		return err
 	}
-	if target := s.Active(state.KindTarget); target != nil {
+	if host := s.Active(state.KindHost); host != nil {
 		note := ""
-		if target.Note != "" {
-			note = " - " + state.Sanitize(target.Note)
+		if host.Note != "" {
+			note = " - " + state.Sanitize(host.Note)
 		}
-		if _, err := fmt.Fprintf(w, "LB_TARGET  #%d %s%s\n", target.ID, state.Sanitize(target.Value), note); err != nil {
-			return err
+		if host.IP != "" {
+			if _, err := fmt.Fprintf(w, "LB_IP      #%d %s%s\n", host.ID, state.Sanitize(host.IP), note); err != nil {
+				return err
+			}
+			note = ""
+		} else {
+			fmt.Fprintln(w, "LB_IP      (unset)")
+		}
+		if host.URL != "" {
+			if _, err := fmt.Fprintf(w, "LB_URL     #%d %s%s\n", host.ID, state.Sanitize(host.URL), note); err != nil {
+				return err
+			}
+		} else {
+			fmt.Fprintln(w, "LB_URL     (unset)")
 		}
 	} else {
-		fmt.Fprintln(w, "LB_TARGET  (unset)")
-	}
-
-	if domain := s.Active(state.KindDomain); domain != nil {
-		note := ""
-		if domain.Note != "" {
-			note = " - " + state.Sanitize(domain.Note)
-		}
-		if _, err := fmt.Fprintf(w, "LB_DOMAIN  #%d %s%s\n", domain.ID, state.Sanitize(domain.Value), note); err != nil {
-			return err
-		}
-	} else {
-		fmt.Fprintln(w, "LB_DOMAIN  (unset)")
+		fmt.Fprintln(w, "LB_IP      (unset)")
+		fmt.Fprintln(w, "LB_URL     (unset)")
 	}
 
 	if cred := s.Active(state.KindCredential); cred != nil {
@@ -467,7 +513,7 @@ func cmdStatus(w io.Writer, a *app) error {
 		if cred.Note != "" {
 			note = " - " + state.Sanitize(cred.Note)
 		}
-		if _, err := fmt.Fprintf(w, "LB_USER    #%d %s%s\n", cred.ID, state.Sanitize(cred.Value), note); err != nil {
+		if _, err := fmt.Fprintf(w, "LB_USER    #%d %s%s\n", cred.ID, state.Sanitize(cred.Username), note); err != nil {
 			return err
 		}
 		password := cred.Password

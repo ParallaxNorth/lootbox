@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -67,10 +68,10 @@ func requireWidths(t *testing.T, view string, maxWidth int) {
 
 func TestViewLayoutAndPasswordMasking(t *testing.T) {
 	m, _ := newTestModel(t, 100, 30)
-	if _, err := m.state.AddTarget("10.10.10.10", "initial host", false); err != nil {
+	if _, err := m.state.AddHost("10.10.10.10", "", "initial host", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.state.AddDomain("corp.local", "main AD", false); err != nil {
+	if _, err := m.state.AddHost("", "corp.local", "main AD", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.state.AddCredential("alice", "supersecret", "from share", false); err != nil {
@@ -82,8 +83,8 @@ func TestViewLayoutAndPasswordMasking(t *testing.T) {
 	view := m.View()
 	for _, want := range []string{
 		"LOOTBOX", "pentest loot store",
-		"Targets", "Domains", "Credentials", "Settings",
-		"LB_TARGET", "10.10.10.10", "LB_DOMAIN", "corp.local",
+		"Hosts", "Credentials", "Settings",
+		"LB_IP", "10.10.10.10", "LB_URL", "corp.local",
 		"LB_USER", "alice", "LHOST", "10.10.14.20", "LPORT", "4444",
 		"initial host",
 	} {
@@ -100,7 +101,7 @@ func TestViewLayoutAndPasswordMasking(t *testing.T) {
 	requireWidths(t, view, 100)
 
 	// Credentials tab shows the masked password by default.
-	sendRune(m, '3')
+	sendRune(m, '2')
 	view = m.View()
 	if !strings.Contains(view, "••••••••") || strings.Contains(view, "supersecret") {
 		t.Fatalf("password should be masked in the credentials list:\n%s", view)
@@ -116,7 +117,7 @@ func TestViewLayoutAndPasswordMasking(t *testing.T) {
 	requireWidths(t, view, 100)
 }
 
-func TestAddTargetAndDomainViaModal(t *testing.T) {
+func TestAddHostsViaModal(t *testing.T) {
 	m, statePath := newTestModel(t, 100, 30)
 	enterList(t, m)
 
@@ -124,75 +125,90 @@ func TestAddTargetAndDomainViaModal(t *testing.T) {
 	if m.modal != modalForm || m.form == nil {
 		t.Fatalf("expected add form to open")
 	}
-	if m.form.title != "Add target" || len(m.form.fields) != 2 {
+	if m.form.title != "Add host" || len(m.form.fields) != 3 {
 		t.Fatalf("unexpected form: %+v", m.form)
 	}
 	// Empty submit should surface a validation error and keep the modal open.
-	sendKey(m, tea.KeyEnter)
-	sendKey(m, tea.KeyEnter)
-	if m.modal != modalForm || m.form.err == "" || !strings.Contains(m.form.err, "cannot be empty") {
+	sendKey(m, tea.KeyCtrlS)
+	if m.modal != modalForm || m.form.err == "" || !strings.Contains(m.form.err, "requires an IP") {
 		t.Fatalf("expected validation error, got modal=%v err=%q", m.modal, m.form.err)
 	}
 	modalView := m.View()
 	requireWidths(t, modalView, 100)
-	if !strings.Contains(modalView, "cannot be empty") {
+	if !strings.Contains(modalView, "requires an IP") {
 		t.Fatalf("modal view should show validation error:\n%s", modalView)
 	}
 
-	// Fill values and submit from the second field.
+	// Invalid IP is rejected inside the modal.
+	m.form.fields[0].SetValue("not-an-ip")
+	sendKey(m, tea.KeyCtrlS)
+	if m.modal != modalForm || !strings.Contains(m.form.err, "invalid IP") {
+		t.Fatalf("expected invalid IP error, got modal=%v err=%q", m.modal, m.form.err)
+	}
+
+	// Fill IP-only host and submit.
 	m.form.fields[0].SetValue("10.10.10.10")
-	m.form.fields[1].SetValue("initial host")
-	sendKey(m, tea.KeyEnter)
+	m.form.fields[1].SetValue("")
+	m.form.fields[2].SetValue("initial host")
+	sendKey(m, tea.KeyCtrlS)
 	if m.modal != modalNone {
 		t.Fatalf("form should close on submit, err=%q", m.form.err)
 	}
-	if len(m.state.Targets) != 1 || m.state.Targets[0].Value != "10.10.10.10" || m.state.Targets[0].Note != "initial host" {
-		t.Fatalf("unexpected targets: %+v", m.state.Targets)
+	if len(m.state.Hosts) != 1 || m.state.Hosts[0].IP != "10.10.10.10" || m.state.Hosts[0].URL != "" || m.state.Hosts[0].Note != "initial host" {
+		t.Fatalf("unexpected hosts: %+v", m.state.Hosts)
 	}
-	if m.state.ActiveTarget == nil || *m.state.ActiveTarget != 1 {
-		t.Fatalf("first target should be active")
+	if m.state.ActiveHost == nil || *m.state.ActiveHost != 1 {
+		t.Fatalf("first host should be active")
 	}
-	if !strings.Contains(m.message, "Added target #1") {
+	if !strings.Contains(m.message, "Added host #1") {
 		t.Fatalf("unexpected message %q", m.message)
 	}
 	raw, err := os.ReadFile(statePath)
 	if err != nil {
 		t.Fatalf("state was not saved: %v", err)
 	}
-	if !strings.Contains(string(raw), `"value": "10.10.10.10"`) {
+	if !strings.Contains(string(raw), `"ip": "10.10.10.10"`) {
 		t.Fatalf("unexpected state file: %s", raw)
 	}
 	envPath := filepath.Join(filepath.Dir(statePath), "env.sh")
 	envRaw, err := os.ReadFile(envPath)
-	if err != nil || !strings.Contains(string(envRaw), "export LB_TARGET=10.10.10.10") {
+	if err != nil || !strings.Contains(string(envRaw), "export LB_IP=10.10.10.10") || !strings.Contains(string(envRaw), "unset LB_URL") {
 		t.Fatalf("env file not updated: %v %s", err, envRaw)
 	}
 
-	// Add a domain on tab 2.
-	sendRune(m, '2')
+	// Add a URL-only host; active host stays #1.
 	sendRune(m, 'a')
-	if m.form == nil || m.form.title != "Add domain" {
-		t.Fatalf("expected domain add form")
+	if m.form == nil || m.form.title != "Add host" {
+		t.Fatalf("expected host add form")
 	}
-	m.form.fields[0].SetValue("corp.local")
-	m.form.fields[1].SetValue("main AD")
+	m.form.fields[0].SetValue("")
+	m.form.fields[1].SetValue("corp.local")
+	m.form.fields[2].SetValue("main AD")
 	sendKey(m, tea.KeyCtrlS)
-	if m.modal != modalNone || len(m.state.Domains) != 1 {
-		t.Fatalf("domain add failed: modal=%v err=%q", m.modal, func() string {
-			if m.form != nil {
-				return m.form.err
-			}
-			return ""
-		}())
+	if m.modal != modalNone || len(m.state.Hosts) != 2 {
+		t.Fatalf("host add failed: modal=%v", m.modal)
 	}
-	if m.state.Domains[0].Value != "corp.local" || m.state.Domains[0].Note != "main AD" {
-		t.Fatalf("unexpected domain: %+v", m.state.Domains)
+	if m.state.Hosts[1].IP != "" || m.state.Hosts[1].URL != "corp.local" || m.state.Hosts[1].Note != "main AD" {
+		t.Fatalf("unexpected host: %+v", m.state.Hosts[1])
+	}
+	if m.state.ActiveHost == nil || *m.state.ActiveHost != 1 {
+		t.Fatalf("adding second host must not change active host")
+	}
+
+	// Add a combined host with both fields.
+	sendRune(m, 'a')
+	m.form.fields[0].SetValue("10.10.10.20")
+	m.form.fields[1].SetValue("https://web.corp.local")
+	m.form.fields[2].SetValue("combined")
+	sendKey(m, tea.KeyCtrlS)
+	if m.modal != modalNone || len(m.state.Hosts) != 3 || m.state.Hosts[2].IP != "10.10.10.20" || m.state.Hosts[2].URL != "https://web.corp.local" {
+		t.Fatalf("combined host not added: %+v", m.state.Hosts)
 	}
 }
 
 func TestAddCredentialAndEditNote(t *testing.T) {
 	m, _ := newTestModel(t, 100, 30)
-	sendRune(m, '3')
+	sendRune(m, '2')
 	enterList(t, m)
 	sendRune(m, 'a')
 	if m.form == nil || m.form.title != "Add credential" || len(m.form.fields) != 3 {
@@ -244,19 +260,19 @@ func TestAddCredentialAndEditNote(t *testing.T) {
 
 func TestUseUnsetDeleteFlow(t *testing.T) {
 	m, _ := newTestModel(t, 100, 30)
-	m.state.AddTarget("10.10.10.10", "one", false)
-	m.state.AddTarget("10.10.10.25", "two", false)
-	if m.state.ActiveTarget == nil || *m.state.ActiveTarget != 1 {
-		t.Fatal("expected first target active")
+	m.state.AddHost("10.10.10.10", "", "one", false)
+	m.state.AddHost("10.10.10.25", "", "two", false)
+	if m.state.ActiveHost == nil || *m.state.ActiveHost != 1 {
+		t.Fatal("expected first host active")
 	}
 	enterList(t, m)
 
 	sendRune(m, 'j')
 	sendKey(m, tea.KeyEnter)
-	if m.state.ActiveTarget == nil || *m.state.ActiveTarget != 2 {
-		t.Fatalf("expected second target active, got %v", m.state.ActiveTarget)
+	if m.state.ActiveHost == nil || *m.state.ActiveHost != 2 {
+		t.Fatalf("expected second host active, got %v", m.state.ActiveHost)
 	}
-	if !strings.Contains(m.message, "Active target is now #2") {
+	if !strings.Contains(m.message, "Active host is now #2") {
 		t.Fatalf("unexpected message %q", m.message)
 	}
 
@@ -267,11 +283,11 @@ func TestUseUnsetDeleteFlow(t *testing.T) {
 	}
 	confirmView := m.View()
 	requireWidths(t, confirmView, 100)
-	if !strings.Contains(confirmView, "Delete target #2?") {
+	if !strings.Contains(confirmView, "Delete host #2?") {
 		t.Fatalf("unexpected confirm view:\n%s", confirmView)
 	}
 	sendRune(m, 'n')
-	if m.modal != modalNone || len(m.state.Targets) != 2 {
+	if m.modal != modalNone || len(m.state.Hosts) != 2 {
 		t.Fatalf("delete should have been cancelled")
 	}
 	if m.message != "Delete cancelled" {
@@ -279,43 +295,43 @@ func TestUseUnsetDeleteFlow(t *testing.T) {
 	}
 	sendRune(m, 'x')
 	sendKey(m, tea.KeyEnter)
-	if m.modal != modalNone || len(m.state.Targets) != 2 {
+	if m.modal != modalNone || len(m.state.Hosts) != 2 {
 		t.Fatalf("enter should not delete")
 	}
 
 	// Confirm delete with y.
 	sendRune(m, 'x')
 	sendRune(m, 'y')
-	if len(m.state.Targets) != 1 || m.state.Targets[0].Value != "10.10.10.10" {
-		t.Fatalf("unexpected targets after delete: %+v", m.state.Targets)
+	if len(m.state.Hosts) != 1 || m.state.Hosts[0].IP != "10.10.10.10" {
+		t.Fatalf("unexpected hosts after delete: %+v", m.state.Hosts)
 	}
-	if m.state.ActiveTarget != nil {
-		t.Fatalf("deleting the active target should clear active")
+	if m.state.ActiveHost != nil {
+		t.Fatalf("deleting the active host should clear active")
 	}
-	if m.cursors[tabTargets] != 0 {
+	if m.cursors[tabHosts] != 0 {
 		t.Fatalf("cursor should clamp after delete")
 	}
-	if m.message != "Deleted target #2" {
+	if m.message != "Deleted host #2" {
 		t.Fatalf("unexpected message %q", m.message)
 	}
 
-	// Select the remaining target, then unset it.
+	// Select the remaining host, then unset it.
 	sendKey(m, tea.KeyEnter)
-	if m.state.ActiveTarget == nil || *m.state.ActiveTarget != 1 {
-		t.Fatalf("expected target 1 active")
+	if m.state.ActiveHost == nil || *m.state.ActiveHost != 1 {
+		t.Fatalf("expected host 1 active")
 	}
 	sendRune(m, 'u')
-	if m.state.ActiveTarget != nil {
-		t.Fatalf("expected active target cleared")
+	if m.state.ActiveHost != nil {
+		t.Fatalf("expected active host cleared")
 	}
-	if m.message != "Cleared active target" {
+	if m.message != "Cleared active host" {
 		t.Fatalf("unexpected message %q", m.message)
 	}
 }
 
 func TestSettingsTab(t *testing.T) {
 	m, _ := newTestModel(t, 100, 30)
-	sendRune(m, '4')
+	sendRune(m, '3')
 	if m.tab != tabSettings {
 		t.Fatalf("expected settings tab")
 	}
@@ -383,50 +399,44 @@ func TestScrollingAndLongContent(t *testing.T) {
 	m, _ := newTestModel(t, 100, 24)
 	for i := 0; i < 40; i++ {
 		note := strings.Repeat("note ", 20)
-		if _, err := m.state.AddTarget(strings.Repeat("10.0.0.", 1)+string(rune('A'+i%26))+string(rune('0'+i/26)), note, false); err != nil {
-			// Duplicate values are fine for this test; use a unique suffix.
-			if _, err := m.state.AddTarget(strings.Repeat("x", i+1), note, false); err != nil {
-				t.Fatal(err)
-			}
+		if _, err := m.state.AddHost(fmt.Sprintf("10.0.0.%d", i+1), "", note, false); err != nil {
+			t.Fatal(err)
 		}
 	}
 	enterList(t, m)
 	for i := 0; i < 35; i++ {
 		sendRune(m, 'j')
 	}
-	if m.cursors[tabTargets] != 35 {
-		t.Fatalf("cursor = %d, want 35", m.cursors[tabTargets])
+	if m.cursors[tabHosts] != 35 {
+		t.Fatalf("cursor = %d, want 35", m.cursors[tabHosts])
 	}
 	view := m.View()
-	if m.offsets[tabTargets] == 0 {
+	if m.offsets[tabHosts] == 0 {
 		t.Fatalf("expected list to scroll")
 	}
 	requireWidths(t, view, 100)
 	if lines := strings.Count(view, "\n") + 1; lines != 24 {
 		t.Fatalf("view has %d lines, want 24", lines)
 	}
-	selected := m.state.List(state.KindTarget)[35].Value
+	selected := m.state.List(state.KindHost)[35].IP
 	if !strings.Contains(view, selected) {
 		t.Fatalf("selected row %q not visible:\n%s", selected, view)
 	}
 	sendRune(m, 'k')
-	if m.cursors[tabTargets] != 34 {
+	if m.cursors[tabHosts] != 34 {
 		t.Fatalf("cursor did not move up")
 	}
 	// Wrap-around behavior.
-	m.cursors[tabTargets] = 0
+	m.cursors[tabHosts] = 0
 	sendKey(m, tea.KeyUp)
-	if m.cursors[tabTargets] != 39 {
-		t.Fatalf("expected wrap to last item, got %d", m.cursors[tabTargets])
+	if m.cursors[tabHosts] != 39 {
+		t.Fatalf("expected wrap to last item, got %d", m.cursors[tabHosts])
 	}
 }
 
 func TestResponsiveLayouts(t *testing.T) {
 	m, _ := newTestModel(t, 100, 30)
-	if _, err := m.state.AddTarget("10.10.10.10", "initial host", false); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.state.AddDomain("corp.local", "", false); err != nil {
+	if _, err := m.state.AddHost("10.10.10.10", "corp.local", "initial host", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.state.AddCredential("alice", "supersecret", "", false); err != nil {
@@ -434,7 +444,7 @@ func TestResponsiveLayouts(t *testing.T) {
 	}
 
 	desktop := m.View()
-	for _, want := range []string{"╭", "│", "COLLECTIONS", "ACTIVE", "▸ Targets", "LB_TARGET", "10.10.10.10", "1 entry"} {
+	for _, want := range []string{"╭", "│", "COLLECTIONS", "ACTIVE", "▸ Hosts", "LB_IP", "10.10.10.10", "LB_URL", "corp.local", "1 entry"} {
 		if !strings.Contains(desktop, want) {
 			t.Fatalf("desktop view missing %q:\n%s", want, desktop)
 		}
@@ -447,7 +457,7 @@ func TestResponsiveLayouts(t *testing.T) {
 	// Narrow terminals drop the sidebar and use compact tabs.
 	m.Update(tea.WindowSizeMsg{Width: 60, Height: 20})
 	narrow := m.View()
-	for _, want := range []string{"pentest environment & loot store", "Targets 1", "Domains 1", "Credentials 1", "LB_TARGET 10.10.10.10"} {
+	for _, want := range []string{"pentest environment & loot store", "Hosts 1", "Credentials 1", "LB_IP 10.10.10.10", "LB_URL corp.local"} {
 		if !strings.Contains(narrow, want) {
 			t.Fatalf("narrow view missing %q:\n%s", want, narrow)
 		}
@@ -507,8 +517,7 @@ func TestUsesTerminalPaletteColors(t *testing.T) {
 
 func TestSidebarActiveSectionsHaveLineBreaks(t *testing.T) {
 	m, _ := newTestModel(t, 100, 30)
-	m.state.AddTarget("10.10.10.10", "", false)
-	m.state.AddDomain("corp.local", "", false)
+	m.state.AddHost("10.10.10.10", "corp.local", "", false)
 	m.state.AddCredential("alice", "secret", "", false)
 	m.state.SetLHost("10.10.14.20")
 	m.state.SetLPort("4444")
@@ -543,8 +552,8 @@ func TestSidebarActiveSectionsHaveLineBreaks(t *testing.T) {
 	}
 	section := plain[start+1:]
 	want := []string{
-		"", "LB_TARGET", "10.10.10.10", "",
-		"LB_DOMAIN", "corp.local", "",
+		"", "LB_IP", "10.10.10.10", "",
+		"LB_URL", "corp.local", "",
 		"LB_USER", "alice", "",
 		"LHOST/LPORT", "10.10.14.20:4444",
 	}
@@ -567,7 +576,7 @@ func TestSidebarActiveSectionsHaveLineBreaks(t *testing.T) {
 	for i, line := range compactPlain {
 		if line == "ACTIVE" {
 			found = true
-			if i+2 >= len(compactPlain) || compactPlain[i+1] != "" || compactPlain[i+2] != "LB_TARGET" {
+			if i+2 >= len(compactPlain) || compactPlain[i+1] != "" || compactPlain[i+2] != "LB_IP" {
 				t.Fatalf("compact ACTIVE section is not spaced: %v", compactPlain)
 			}
 		}
@@ -610,36 +619,36 @@ func TestFooterRightAlignedHelpers(t *testing.T) {
 
 func TestNestedFocusNavigation(t *testing.T) {
 	m, _ := newTestModel(t, 100, 30)
-	m.state.AddTarget("10.10.10.10", "one", false)
-	m.state.AddTarget("10.10.10.25", "two", false)
-	m.state.AddDomain("corp.local", "main AD", false)
+	m.state.AddHost("10.10.10.10", "", "one", false)
+	m.state.AddHost("10.10.10.25", "", "two", false)
+	m.state.AddCredential("alice", "pw", "", false)
 
 	if m.focusList {
 		t.Fatalf("initial focus should be on the collection sidebar")
 	}
-	if m.tab != tabTargets {
-		t.Fatalf("initial collection should be Targets")
+	if m.tab != tabHosts {
+		t.Fatalf("initial collection should be Hosts")
 	}
 
 	// Up/down and j/k move between collections while the sidebar is focused.
 	sendRune(m, 'j')
-	if m.tab != tabDomains {
-		t.Fatalf("j should move to Domains, got %v", m.tab)
+	if m.tab != tabCredentials {
+		t.Fatalf("j should move to Credentials, got %v", m.tab)
 	}
-	if m.cursors[tabTargets] != 0 {
+	if m.cursors[tabHosts] != 0 {
 		t.Fatalf("moving in the sidebar must not move the list cursor")
 	}
 	sendRune(m, 'k')
-	if m.tab != tabTargets {
-		t.Fatalf("k should move back to Targets, got %v", m.tab)
+	if m.tab != tabHosts {
+		t.Fatalf("k should move back to Hosts, got %v", m.tab)
 	}
 	sendKey(m, tea.KeyUp)
 	if m.tab != tabSettings {
 		t.Fatalf("up at the first collection should wrap to Settings, got %v", m.tab)
 	}
 	sendKey(m, tea.KeyDown)
-	if m.tab != tabTargets {
-		t.Fatalf("down at Settings should wrap to Targets, got %v", m.tab)
+	if m.tab != tabHosts {
+		t.Fatalf("down at Settings should wrap to Hosts, got %v", m.tab)
 	}
 
 	// Right/l and left/h switch focus between the sidebar and list.
@@ -682,28 +691,28 @@ func TestNestedFocusNavigation(t *testing.T) {
 		t.Fatalf("a should not open an add form while the sidebar is focused")
 	}
 	sendRune(m, 'j')
-	if m.tab != tabDomains {
+	if m.tab != tabCredentials {
 		t.Fatalf("j should still navigate the sidebar")
 	}
 	sendRune(m, 'k')
 
 	// Enter drills into the list; j/k now navigate entries.
 	enterList(t, m)
-	if m.tab != tabTargets {
+	if m.tab != tabHosts {
 		t.Fatalf("drilling into a list should keep the selected collection")
 	}
 	sendRune(m, 'j')
-	if m.cursors[tabTargets] != 1 {
-		t.Fatalf("j should move inside the target list, cursor=%d", m.cursors[tabTargets])
+	if m.cursors[tabHosts] != 1 {
+		t.Fatalf("j should move inside the host list, cursor=%d", m.cursors[tabHosts])
 	}
 	sendRune(m, 'k')
-	if m.cursors[tabTargets] != 0 {
-		t.Fatalf("k should move back up inside the target list")
+	if m.cursors[tabHosts] != 0 {
+		t.Fatalf("k should move back up inside the host list")
 	}
 	sendRune(m, 'j')
 	sendKey(m, tea.KeyEnter)
-	if m.state.ActiveTarget == nil || *m.state.ActiveTarget != 2 {
-		t.Fatalf("enter in the list should activate target #2")
+	if m.state.ActiveHost == nil || *m.state.ActiveHost != 2 {
+		t.Fatalf("enter in the list should activate host #2")
 	}
 	if !m.focusList {
 		t.Fatalf("activating an entry should keep focus in the list")
@@ -714,7 +723,7 @@ func TestNestedFocusNavigation(t *testing.T) {
 	if m.focusList {
 		t.Fatalf("escape should move focus back to the collection sidebar")
 	}
-	if m.tab != tabTargets || m.cursors[tabTargets] != 1 {
+	if m.tab != tabHosts || m.cursors[tabHosts] != 1 {
 		t.Fatalf("collection and list cursor should be preserved after escape")
 	}
 	// Escape in the sidebar stays there rather than quitting.
@@ -725,16 +734,16 @@ func TestNestedFocusNavigation(t *testing.T) {
 
 	// Selecting another collection and opening its list works the same way.
 	sendRune(m, 'j')
-	if m.tab != tabDomains {
-		t.Fatalf("expected Domains")
+	if m.tab != tabCredentials {
+		t.Fatalf("expected Credentials")
 	}
 	enterList(t, m)
-	if m.cursors[tabDomains] != 0 {
-		t.Fatalf("unexpected domain cursor")
+	if m.cursors[tabCredentials] != 0 {
+		t.Fatalf("unexpected credential cursor")
 	}
 	sendKey(m, tea.KeyEnter)
-	if m.state.ActiveDomain == nil || *m.state.ActiveDomain != 1 {
-		t.Fatalf("expected domain to become active")
+	if m.state.ActiveCredential == nil || *m.state.ActiveCredential != 1 {
+		t.Fatalf("expected credential to become active")
 	}
 	sendKey(m, tea.KeyEsc)
 	if m.focusList {
@@ -744,7 +753,7 @@ func TestNestedFocusNavigation(t *testing.T) {
 
 func TestSettingsEncryptWithPassphrase(t *testing.T) {
 	m, statePath := newTestModel(t, 100, 30)
-	if _, err := m.state.AddTarget("10.10.10.10", "initial", false); err != nil {
+	if _, err := m.state.AddHost("10.10.10.10", "", "initial", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.state.AddCredential("alice", "topsecret", "", false); err != nil {
@@ -800,7 +809,7 @@ func TestSettingsEncryptWithPassphrase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, secret := range []string{"topsecret", "10.10.10.10", `"targets"`} {
+	for _, secret := range []string{"topsecret", "10.10.10.10", `"hosts"`} {
 		if strings.Contains(string(raw), secret) {
 			t.Fatalf("encrypted state leaked %q: %s", secret, raw)
 		}
@@ -920,7 +929,7 @@ func TestSettingsEncryptWithPasswordFile(t *testing.T) {
 
 func selectSettingsEncryptionButton(t *testing.T, m *Model) {
 	t.Helper()
-	sendRune(m, '4')
+	sendRune(m, '3')
 	enterList(t, m)
 	for i := 0; i < settingsRowEncrypt; i++ {
 		sendRune(m, 'j')
@@ -932,7 +941,7 @@ func selectSettingsEncryptionButton(t *testing.T, m *Model) {
 
 func TestSettingsCreateAndSwitchLootboxes(t *testing.T) {
 	m, statePath := newTestModel(t, 100, 30)
-	if _, err := m.state.AddTarget("10.10.10.1", "default target", false); err != nil {
+	if _, err := m.state.AddHost("10.10.10.1", "", "default target", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.save(); err != nil {
@@ -940,7 +949,7 @@ func TestSettingsCreateAndSwitchLootboxes(t *testing.T) {
 	}
 	envPath := state.EnvFilePath(statePath)
 
-	sendRune(m, '4')
+	sendRune(m, '3')
 	enterList(t, m)
 	view := m.View()
 	for _, want := range []string{"Lootbox", "Default", "[ Create new Lootbox ]", "[ Encrypt This Lootbox ]", "Encryption Status"} {
@@ -978,7 +987,7 @@ func TestSettingsCreateAndSwitchLootboxes(t *testing.T) {
 	if m.statePath != clientPath {
 		t.Fatalf("statePath = %q, want %q", m.statePath, clientPath)
 	}
-	if len(m.state.Targets) != 0 {
+	if len(m.state.Hosts) != 0 {
 		t.Fatalf("new lootbox should be empty")
 	}
 	if _, err := os.Stat(envPath); !os.IsNotExist(err) {
@@ -992,14 +1001,14 @@ func TestSettingsCreateAndSwitchLootboxes(t *testing.T) {
 	}
 
 	// Add data to Client A and sync env.
-	if _, err := m.state.AddTarget("10.10.10.2", "client target", false); err != nil {
+	if _, err := m.state.AddHost("10.10.10.2", "", "client target", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.save(); err != nil {
 		t.Fatal(err)
 	}
 	envData, err := os.ReadFile(envPath)
-	if err != nil || !strings.Contains(string(envData), "export LB_TARGET=10.10.10.2") {
+	if err != nil || !strings.Contains(string(envData), "export LB_IP=10.10.10.2") {
 		t.Fatalf("env file not updated for Client A: %v %s", err, envData)
 	}
 
@@ -1030,11 +1039,11 @@ func TestSettingsCreateAndSwitchLootboxes(t *testing.T) {
 	if m.workspace.ActiveName() != "Default" {
 		t.Fatalf("Default should be active, got %q", m.workspace.ActiveName())
 	}
-	if m.statePath != statePath || len(m.state.Targets) != 1 || m.state.Targets[0].Value != "10.10.10.1" {
-		t.Fatalf("Default state not loaded: path=%q targets=%+v", m.statePath, m.state.Targets)
+	if m.statePath != statePath || len(m.state.Hosts) != 1 || m.state.Hosts[0].IP != "10.10.10.1" {
+		t.Fatalf("Default state not loaded: path=%q hosts=%+v", m.statePath, m.state.Hosts)
 	}
 	envData, err = os.ReadFile(envPath)
-	if err != nil || !strings.Contains(string(envData), "export LB_TARGET=10.10.10.1") || strings.Contains(string(envData), "10.10.10.2") {
+	if err != nil || !strings.Contains(string(envData), "export LB_IP=10.10.10.1") || strings.Contains(string(envData), "10.10.10.2") {
 		t.Fatalf("env file not updated for Default: %v %s", err, envData)
 	}
 	if !strings.Contains(m.message, "Switched to lootbox 'Default'") {
@@ -1049,11 +1058,11 @@ func TestSettingsCreateAndSwitchLootboxes(t *testing.T) {
 	if m.workspace.ActiveName() != "Client A" || m.statePath != clientPath {
 		t.Fatalf("Client A should be active again")
 	}
-	if len(m.state.Targets) != 1 || m.state.Targets[0].Value != "10.10.10.2" {
-		t.Fatalf("Client A state not loaded: %+v", m.state.Targets)
+	if len(m.state.Hosts) != 1 || m.state.Hosts[0].IP != "10.10.10.2" {
+		t.Fatalf("Client A state not loaded: %+v", m.state.Hosts)
 	}
 	envData, _ = os.ReadFile(envPath)
-	if !strings.Contains(string(envData), "export LB_TARGET=10.10.10.2") {
+	if !strings.Contains(string(envData), "export LB_IP=10.10.10.2") {
 		t.Fatalf("env file not updated for Client A: %s", envData)
 	}
 
@@ -1073,7 +1082,7 @@ func TestSettingsCreateAndSwitchLootboxes(t *testing.T) {
 
 func TestSwitchToEncryptedLootboxUnlocks(t *testing.T) {
 	m, statePath := newTestModel(t, 100, 30)
-	if _, err := m.state.AddTarget("10.10.10.1", "", false); err != nil {
+	if _, err := m.state.AddHost("10.10.10.1", "", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.save(); err != nil {
@@ -1081,7 +1090,7 @@ func TestSwitchToEncryptedLootboxUnlocks(t *testing.T) {
 	}
 
 	// Create "Vault" through the settings menu; it becomes active and empty.
-	sendRune(m, '4')
+	sendRune(m, '3')
 	enterList(t, m)
 	m.cursors[tabSettings] = settingsRowCreate
 	sendKey(m, tea.KeyEnter)
@@ -1166,10 +1175,75 @@ func TestSwitchToEncryptedLootboxUnlocks(t *testing.T) {
 	}
 }
 
+func TestCombineHostsTUI(t *testing.T) {
+	m, statePath := newTestModel(t, 100, 30)
+	m.state.AddHost("10.10.10.10", "", "ip only", false)
+	m.state.AddHost("", "https://web.test", "url only", false)
+	m.state.AddHost("10.10.10.11", "", "other ip", false)
+	if err := m.save(); err != nil {
+		t.Fatal(err)
+	}
+	enterList(t, m)
+
+	sendRune(m, 'c')
+	if m.modal != modalCombine || m.combine == nil {
+		t.Fatalf("c should open combine modal")
+	}
+	if len(m.combine.candidates) != 1 || m.combine.candidates[0].ID != 2 {
+		t.Fatalf("unexpected combine candidates: %+v", m.combine.candidates)
+	}
+	view := m.View()
+	for _, want := range []string{"Combine Hosts", "#2", "https://web.test", "enter combine"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("combine modal missing %q:\n%s", want, view)
+		}
+	}
+	requireWidths(t, view, 100)
+
+	// Escape cancels without changing hosts.
+	sendKey(m, tea.KeyEsc)
+	if m.modal != modalNone || len(m.state.Hosts) != 3 || m.message != "Combine cancelled" {
+		t.Fatalf("escape should cancel combine: modal=%v hosts=%d msg=%q", m.modal, len(m.state.Hosts), m.message)
+	}
+
+	// Combine host #1 with URL-only host #2.
+	sendRune(m, 'c')
+	sendKey(m, tea.KeyEnter)
+	if m.modal != modalNone {
+		t.Fatalf("combine modal should close, err=%q", m.combine.err)
+	}
+	if len(m.state.Hosts) != 2 {
+		t.Fatalf("expected 2 hosts after combine, got %+v", m.state.Hosts)
+	}
+	if m.state.Hosts[0].ID != 1 || m.state.Hosts[0].IP != "10.10.10.10" || m.state.Hosts[0].URL != "https://web.test" || m.state.Hosts[0].Note != "ip only; url only" {
+		t.Fatalf("unexpected merged host: %+v", m.state.Hosts[0])
+	}
+	if !strings.Contains(m.message, "Combined hosts into #1") {
+		t.Fatalf("unexpected message %q", m.message)
+	}
+	envData, err := os.ReadFile(state.EnvFilePath(statePath))
+	if err != nil || !strings.Contains(string(envData), "export LB_IP=10.10.10.10") || !strings.Contains(string(envData), "export LB_URL=https://web.test") {
+		t.Fatalf("env not updated after combine: %v %s", err, envData)
+	}
+
+	// Combined host cannot be combined again.
+	sendRune(m, 'c')
+	if m.modal != modalNone || !strings.Contains(m.message, "already has an IP and a URL") {
+		t.Fatalf("expected already-combined message, modal=%v msg=%q", m.modal, m.message)
+	}
+
+	// Another IP-only host with no URL-only partner reports no compatible host.
+	m.cursors[tabHosts] = 1
+	sendRune(m, 'c')
+	if m.modal != modalNone || !strings.Contains(m.message, "No compatible host") {
+		t.Fatalf("expected no compatible host message, modal=%v msg=%q", m.modal, m.message)
+	}
+}
+
 func TestDeactivateAndNukeShortcuts(t *testing.T) {
 	m, statePath := newTestModel(t, 100, 30)
-	m.state.AddTarget("10.10.10.10", "keep", false)
-	m.state.AddDomain("corp.local", "", false)
+	m.state.AddHost("10.10.10.10", "", "keep", false)
+	m.state.AddHost("", "corp.local", "", false)
 	m.state.AddCredential("alice", "topsecret", "", false)
 	m.state.SetLHost("10.10.14.20")
 	m.state.SetLPort("4444")
@@ -1188,7 +1262,7 @@ func TestDeactivateAndNukeShortcuts(t *testing.T) {
 	}
 	dialog := m.View()
 	requireWidths(t, dialog, 100)
-	for _, want := range []string{"Deactivate environment?", "unset LB_TARGET", "remove the generated env file", "NOT be deleted"} {
+	for _, want := range []string{"Deactivate environment?", "unset LB_IP", "remove the generated env file", "NOT be deleted"} {
 		if !strings.Contains(dialog, want) {
 			t.Fatalf("deactivate dialog missing %q:\n%s", want, dialog)
 		}
@@ -1197,8 +1271,8 @@ func TestDeactivateAndNukeShortcuts(t *testing.T) {
 	if m.modal != modalNone || m.message != "Deactivation cancelled" {
 		t.Fatalf("deactivate should cancel: modal=%v msg=%q", m.modal, m.message)
 	}
-	if m.state.ActiveTarget == nil {
-		t.Fatalf("cancel should not clear active target")
+	if m.state.ActiveHost == nil {
+		t.Fatalf("cancel should not clear active host")
 	}
 	if _, err := os.Stat(envPath); err != nil {
 		t.Fatalf("cancel should keep env file: %v", err)
@@ -1209,10 +1283,10 @@ func TestDeactivateAndNukeShortcuts(t *testing.T) {
 	if m.modal != modalNone {
 		t.Fatalf("deactivate dialog should close")
 	}
-	if m.state.ActiveTarget != nil || m.state.ActiveDomain != nil || m.state.ActiveCredential != nil || m.state.LHost != "" || m.state.LPort != "" {
+	if m.state.ActiveHost != nil || m.state.ActiveCredential != nil || m.state.LHost != "" || m.state.LPort != "" {
 		t.Fatalf("deactivate should clear active environment")
 	}
-	if len(m.state.Targets) != 1 || len(m.state.Domains) != 1 || len(m.state.Credentials) != 1 {
+	if len(m.state.Hosts) != 2 || len(m.state.Credentials) != 1 {
 		t.Fatalf("deactivate must keep stored entries")
 	}
 	if _, err := os.Stat(envPath); !os.IsNotExist(err) {
@@ -1223,7 +1297,7 @@ func TestDeactivateAndNukeShortcuts(t *testing.T) {
 	}
 
 	// Reactivate and recreate env file before testing nuke.
-	m.state.Use(state.KindTarget, 1)
+	m.state.Use(state.KindHost, 1)
 	if err := m.save(); err != nil {
 		t.Fatal(err)
 	}
@@ -1282,7 +1356,7 @@ func TestHelpSmallTerminalAndQuit(t *testing.T) {
 		t.Fatalf("expected help modal")
 	}
 	help := m.View()
-	for _, want := range []string{"Help & keybindings", "switch view", "reveal passwords", "deactivate env", "NUKE all data", "close help"} {
+	for _, want := range []string{"Help & keybindings", "switch view", "combine host", "reveal passwords", "deactivate env", "NUKE all data", "close help"} {
 		if !strings.Contains(help, want) {
 			t.Fatalf("help missing %q:\n%s", want, help)
 		}
@@ -1323,7 +1397,7 @@ func TestHelpSmallTerminalAndQuit(t *testing.T) {
 func TestEmptyCollectionsAndSettingsClear(t *testing.T) {
 	m, _ := newTestModel(t, 80, 24)
 	view := m.View()
-	if !strings.Contains(view, "No targets yet") {
+	if !strings.Contains(view, "No hosts yet") {
 		t.Fatalf("empty state view missing hint:\n%s", view)
 	}
 	// Enter and delete on empty list should be safe no-ops.
@@ -1334,7 +1408,7 @@ func TestEmptyCollectionsAndSettingsClear(t *testing.T) {
 		t.Fatalf("empty collection should not open modals")
 	}
 	sendRune(m, 'u')
-	if m.message != "Cleared active target" {
+	if m.message != "Cleared active host" {
 		t.Fatalf("unexpected message %q", m.message)
 	}
 }

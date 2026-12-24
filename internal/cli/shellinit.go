@@ -61,7 +61,7 @@ __lootbox_sync_env() {
     if [ -r "$__lb_env" ]; then
         . "$__lb_env"
     else
-        unset LB_TARGET LB_DOMAIN LB_USER LB_PASS LHOST LPORT
+        unset LB_TARGET LB_DOMAIN LB_IP LB_URL LB_USER LB_PASS LHOST LPORT
     fi
 }
 
@@ -113,7 +113,7 @@ __lootbox_sync_env() {
     if [[ -r "$__lb_env" ]]; then
         source "$__lb_env"
     else
-        unset LB_TARGET LB_DOMAIN LB_USER LB_PASS LHOST LPORT
+        unset LB_TARGET LB_DOMAIN LB_IP LB_URL LB_USER LB_PASS LHOST LPORT
     fi
 }
 

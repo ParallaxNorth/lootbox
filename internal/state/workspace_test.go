@@ -56,7 +56,7 @@ func TestWorkspacePreservesLegacyStateFile(t *testing.T) {
 	t.Setenv("LOOTBOX_STATE", base)
 	t.Setenv("LOOTBOX_ENV_FILE", "")
 	s := Default()
-	s.AddTarget("10.10.10.10", "legacy", false)
+	s.AddHost("10.10.10.10", "", "legacy", false)
 	if err := Save(s, base); err != nil {
 		t.Fatal(err)
 	}
@@ -71,8 +71,8 @@ func TestWorkspacePreservesLegacyStateFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Targets) != 1 || loaded.Targets[0].Value != "10.10.10.10" {
-		t.Fatalf("legacy data was not preserved: %+v", loaded.Targets)
+	if len(loaded.Hosts) != 1 || loaded.Hosts[0].IP != "10.10.10.10" {
+		t.Fatalf("legacy data was not preserved: %+v", loaded.Hosts)
 	}
 }
 
@@ -168,7 +168,7 @@ func TestSyncEnvFileAndNukeAllWorkspaceFiles(t *testing.T) {
 	}
 	path := ws.PathFor(lb.ID)
 	ops := Default()
-	ops.AddTarget("192.0.2.50", "", false)
+	ops.AddHost("192.0.2.50", "", "", false)
 	if err := Save(ops, path); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestSyncEnvFileAndNukeAllWorkspaceFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(envData), "export LB_TARGET=192.0.2.50") {
+	if !strings.Contains(string(envData), "export LB_IP=192.0.2.50") {
 		t.Fatalf("unexpected env file: %s", envData)
 	}
 

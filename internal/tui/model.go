@@ -15,8 +15,7 @@ import (
 type tabID int
 
 const (
-	tabTargets tabID = iota
-	tabDomains
+	tabHosts tabID = iota
 	tabCredentials
 	tabSettings
 	tabCount
@@ -34,6 +33,7 @@ const (
 	modalLootboxSelect
 	modalCreateLootbox
 	modalUnlock
+	modalCombine
 	modalHelp
 )
 
@@ -109,6 +109,13 @@ type unlockState struct {
 	err    string
 }
 
+type combineSelectState struct {
+	source     state.Item
+	candidates []state.Item
+	cursor     int
+	err        string
+}
+
 // Model is the Bubble Tea model for the lootbox TUI.
 type Model struct {
 	state     *state.State
@@ -138,6 +145,7 @@ type Model struct {
 	lootboxSelect *lootboxSelectState
 	createLootbox *createLootboxState
 	unlock        *unlockState
+	combine       *combineSelectState
 }
 
 // New creates a TUI model for the given state. It opens the workspace rooted
@@ -232,10 +240,8 @@ func (m *Model) modalContentWidth() int {
 
 func tabKind(t tabID) (state.Kind, bool) {
 	switch t {
-	case tabTargets:
-		return state.KindTarget, true
-	case tabDomains:
-		return state.KindDomain, true
+	case tabHosts:
+		return state.KindHost, true
 	case tabCredentials:
 		return state.KindCredential, true
 	default:
@@ -245,10 +251,8 @@ func tabKind(t tabID) (state.Kind, bool) {
 
 func tabName(t tabID) string {
 	switch t {
-	case tabTargets:
-		return "Targets"
-	case tabDomains:
-		return "Domains"
+	case tabHosts:
+		return "Hosts"
 	case tabCredentials:
 		return "Credentials"
 	default:
@@ -347,6 +351,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.handleCreateLootboxKey(msg)
 		case modalUnlock:
 			return m.handleUnlockKey(msg)
+		case modalCombine:
+			return m.handleCombineKey(msg)
 		case modalForm:
 			return m.handleFormKey(msg)
 		default:
@@ -406,15 +412,12 @@ func (m *Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.selectTab((m.tab - 1 + tabCount) % tabCount)
 		return m, nil
 	case "1":
-		m.selectTab(tabTargets)
+		m.selectTab(tabHosts)
 		return m, nil
 	case "2":
-		m.selectTab(tabDomains)
-		return m, nil
-	case "3":
 		m.selectTab(tabCredentials)
 		return m, nil
-	case "4":
+	case "3":
 		m.selectTab(tabSettings)
 		return m, nil
 	case "right", "l":
@@ -453,6 +456,8 @@ func (m *Model) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "a":
 		return m, m.openAdd()
+	case "c":
+		return m, m.openCombine()
 	case "e":
 		return m, m.openEdit()
 	case "enter":
@@ -515,14 +520,10 @@ func (m *Model) openAdd() tea.Cmd {
 			{label: "Password", placeholder: "optional", password: true},
 			{label: "Note", placeholder: "optional"},
 		}
-	} else if kind == state.KindTarget {
-		specs = []fieldSpec{
-			{label: "Target value", placeholder: "host, IP, or URL"},
-			{label: "Note", placeholder: "optional"},
-		}
 	} else {
 		specs = []fieldSpec{
-			{label: "Domain value", placeholder: "domain name"},
+			{label: "IP address", placeholder: "optional (e.g. 10.10.10.10)"},
+			{label: "URL", placeholder: "optional (e.g. https://example.com or example.com)"},
 			{label: "Note", placeholder: "optional"},
 		}
 	}
@@ -625,14 +626,15 @@ func (m *Model) closeModal() {
 	m.lootboxSelect = nil
 	m.createLootbox = nil
 	m.unlock = nil
+	m.combine = nil
 }
 
 func (m *Model) openDeactivate() {
 	m.modal = modalDeactivate
 	m.confirm = &confirmState{
 		title: "Deactivate environment?",
-		body: "This will unset LB_TARGET, LB_DOMAIN, LB_USER, LB_PASS, LHOST, and LPORT " +
-			"and remove the generated env file. Your stored targets, domains, and credentials " +
+		body: "This will unset LB_IP, LB_URL, LB_USER, LB_PASS, LHOST, and LPORT " +
+			"and remove the generated env file. Your stored hosts and credentials " +
 			"will NOT be deleted.",
 	}
 }
@@ -1071,6 +1073,101 @@ func (m *Model) handleUnlockKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+func (m *Model) openCombine() tea.Cmd {
+	if m.tab != tabHosts {
+		m.setMessage("Combine is only available for hosts", true)
+		return nil
+	}
+	item, ok := m.selectedItem()
+	if !ok {
+		return nil
+	}
+	candidates := m.state.CombineCandidates(item.ID)
+	if len(candidates) == 0 {
+		if item.IP != "" && item.URL != "" {
+			m.setMessage(fmt.Sprintf("Host #%d already has an IP and a URL", item.ID), false)
+		} else {
+			m.setMessage(fmt.Sprintf("No compatible host to combine with host #%d", item.ID), true)
+		}
+		return nil
+	}
+	m.modal = modalCombine
+	m.combine = &combineSelectState{source: item, candidates: candidates}
+	return nil
+}
+
+func (m *Model) handleCombineKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	sel := m.combine
+	if sel == nil || len(sel.candidates) == 0 {
+		m.closeModal()
+		return m, nil
+	}
+	switch msg.String() {
+	case "esc":
+		m.closeModal()
+		m.setMessage("Combine cancelled", false)
+	case "up", "k":
+		sel.cursor = (sel.cursor - 1 + len(sel.candidates)) % len(sel.candidates)
+		sel.err = ""
+	case "down", "j":
+		sel.cursor = (sel.cursor + 1) % len(sel.candidates)
+		sel.err = ""
+	case "enter":
+		candidate := sel.candidates[sel.cursor]
+		combined, err := m.state.CombineHosts(sel.source.ID, candidate.ID)
+		if err != nil {
+			sel.err = err.Error()
+			return m, nil
+		}
+		if err := m.save(); err != nil {
+			sel.err = err.Error()
+			return m, nil
+		}
+		entries := m.state.List(state.KindHost)
+		for i, entry := range entries {
+			if entry.ID == combined.ID {
+				m.cursors[tabHosts] = i
+				break
+			}
+		}
+		m.clampCursors()
+		m.closeModal()
+		m.setMessage(fmt.Sprintf("Combined hosts into #%d: %s", combined.ID, m.describe(state.KindHost, combined)), false)
+	}
+	return m, nil
+}
+
+func (m *Model) combineView() string {
+	sel := m.combine
+	if sel == nil {
+		return ""
+	}
+	width := m.modalContentWidth()
+	lines := []string{accentStyle.Render("Combine Hosts"), ""}
+	sourceText := fmt.Sprintf("#%d %s", sel.source.ID, state.Describe(state.KindHost, sel.source))
+	for _, line := range strings.Split(lipgloss.NewStyle().Width(width).Render("Select a host to combine with "+sourceText+":"), "\n") {
+		lines = append(lines, textStyle.Render(line))
+	}
+	lines = append(lines, "")
+	for i, cand := range sel.candidates {
+		prefix := "  "
+		if i == sel.cursor {
+			prefix = "▸ "
+		}
+		plain := fmt.Sprintf("%s#%-3d %s", prefix, cand.ID, state.Describe(state.KindHost, cand))
+		if i == sel.cursor {
+			lines = append(lines, selectedStyle.Width(width).Render(padPlain(plain, width)))
+		} else {
+			lines = append(lines, truncate(mutedStyle.Render(prefix)+boldTextStyle.Render(fmt.Sprintf("#%-3d", cand.ID))+" "+textStyle.Render(state.Describe(state.KindHost, cand)), width))
+		}
+	}
+	if sel.err != "" {
+		lines = append(lines, "", errorStyle.Render(truncate("✗ "+sel.err, width)))
+	}
+	lines = append(lines, "", hintStyle.Render(truncate("↑↓/jk move  ·  enter combine  ·  esc cancel", width)))
+	return modalBox(lines, width)
+}
+
 func (m *Model) openCreateLootbox() tea.Cmd {
 	input := textinput.New()
 	input.Prompt = "› "
@@ -1227,7 +1324,7 @@ func (m *Model) submitForm() tea.Cmd {
 		if form.kind == state.KindCredential {
 			item, err = m.state.AddCredential(values[0], values[1], values[2], false)
 		} else {
-			item, err = m.state.AddValue(form.kind, values[0], values[1], false)
+			item, err = m.state.AddHost(values[0], values[1], values[2], false)
 		}
 		if err != nil {
 			form.err = err.Error()
@@ -1487,19 +1584,21 @@ type activePair struct {
 }
 
 func (m *Model) activePairs() []activePair {
-	target := activePair{label: "LB_TARGET", unset: true}
-	if active := m.state.Active(state.KindTarget); active != nil {
-		target.value = state.Sanitize(active.Value)
-		target.unset = false
-	}
-	domain := activePair{label: "LB_DOMAIN", unset: true}
-	if active := m.state.Active(state.KindDomain); active != nil {
-		domain.value = state.Sanitize(active.Value)
-		domain.unset = false
+	ip := activePair{label: "LB_IP", unset: true}
+	url := activePair{label: "LB_URL", unset: true}
+	if active := m.state.Active(state.KindHost); active != nil {
+		if active.IP != "" {
+			ip.value = state.Sanitize(active.IP)
+			ip.unset = false
+		}
+		if active.URL != "" {
+			url.value = state.Sanitize(active.URL)
+			url.unset = false
+		}
 	}
 	user := activePair{label: "LB_USER", unset: true}
 	if active := m.state.Active(state.KindCredential); active != nil {
-		user.value = state.Sanitize(active.Value)
+		user.value = state.Sanitize(active.Username)
 		user.unset = false
 	}
 	listener := activePair{label: "LHOST/LPORT", unset: true}
@@ -1515,7 +1614,7 @@ func (m *Model) activePairs() []activePair {
 		listener.value = "port " + lport
 		listener.unset = false
 	}
-	return []activePair{target, domain, user, listener}
+	return []activePair{ip, url, user, listener}
 }
 
 func (m *Model) sidebarContent(w, h int) []string {
@@ -1737,8 +1836,21 @@ func (m *Model) collectionLines(kind state.Kind, w, avail int) []string {
 	return lines
 }
 
+func hostDisplayText(ip, url string) string {
+	parts := make([]string, 0, 2)
+	if ip != "" {
+		parts = append(parts, ip)
+	}
+	if url != "" {
+		parts = append(parts, url)
+	}
+	return strings.Join(parts, " / ")
+}
+
 func (m *Model) entryBlock(kind state.Kind, item state.Item, active, selected bool, width int) []string {
-	item.Value = state.Sanitize(item.Value)
+	item.IP = state.Sanitize(item.IP)
+	item.URL = state.Sanitize(item.URL)
+	item.Username = state.Sanitize(item.Username)
 	item.Password = state.Sanitize(item.Password)
 	item.Note = state.Sanitize(item.Note)
 	passwordDisplay := ""
@@ -1788,7 +1900,11 @@ func (m *Model) entryBlock(kind state.Kind, item state.Item, active, selected bo
 	if valueMax < 4 {
 		valueMax = 4
 	}
-	value := truncate(item.Value, valueMax)
+	rawValue := item.Username
+	if kind == state.KindHost {
+		rawValue = hostDisplayText(item.IP, item.URL)
+	}
+	value := truncate(rawValue, valueMax)
 	leftPlain := prefix + marker + " " + idCell + " " + value
 
 	if selected {
@@ -2082,7 +2198,7 @@ func (m *Model) footerHints() []footerHint {
 	}
 	return []footerHint{
 		{"↑↓", "move"}, {"enter", "use"}, {"←/esc", "back"}, {"?", "help"},
-		{"a", "add"}, {"e", "note"}, {"x", "delete"}, {"u", "unset"}, {"q", "quit"},
+		{"a", "add"}, {"c", "combine"}, {"e", "note"}, {"x", "delete"}, {"u", "unset"}, {"q", "quit"},
 	}
 }
 
@@ -2337,6 +2453,7 @@ func (m *Model) helpView() string {
 		{"esc", "back to collections"},
 		{"x, d", "delete"},
 		{"a", "add entry"},
+		{"c", "combine host"},
 		{"e", "edit note"},
 		{"u", "unset / clear"},
 		{"p", "reveal passwords"},
@@ -2387,6 +2504,8 @@ func (m *Model) View() string {
 			box = m.createLootboxView()
 		case modalUnlock:
 			box = m.unlockView()
+		case modalCombine:
+			box = m.combineView()
 		case modalHelp:
 			box = m.helpView()
 		}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,29 +16,22 @@ import (
 )
 
 // Version is the current state file schema version.
-const Version = 1
+const Version = 2
 
 // Kind identifies a collection of loot entries.
 type Kind string
 
 const (
-	KindTarget     Kind = "target"
-	KindDomain     Kind = "domain"
+	KindHost       Kind = "host"
 	KindCredential Kind = "cred"
 )
 
-// Target is a host, URL, or IP being tested.
-type Target struct {
-	ID    int    `json:"id"`
-	Value string `json:"value"`
-	Note  string `json:"note"`
-}
-
-// Domain is a domain name or AD domain associated with the engagement.
-type Domain struct {
-	ID    int    `json:"id"`
-	Value string `json:"value"`
-	Note  string `json:"note"`
+// Host is a host entry with an IP address, a URL/domain, or both.
+type Host struct {
+	ID   int    `json:"id"`
+	IP   string `json:"ip"`
+	URL  string `json:"url"`
+	Note string `json:"note"`
 }
 
 // Credential is a username/password pair.
@@ -51,7 +45,9 @@ type Credential struct {
 // Item is a generic view of a loot entry used by the CLI and TUI.
 type Item struct {
 	ID       int
-	Value    string
+	IP       string
+	URL      string
+	Username string
 	Password string
 	Note     string
 }
@@ -59,10 +55,8 @@ type Item struct {
 // State is the complete lootbox store.
 type State struct {
 	Version          int          `json:"version"`
-	Targets          []Target     `json:"targets"`
-	ActiveTarget     *int         `json:"active_target"`
-	Domains          []Domain     `json:"domains"`
-	ActiveDomain     *int         `json:"active_domain"`
+	Hosts            []Host       `json:"hosts"`
+	ActiveHost       *int         `json:"active_host"`
 	Credentials      []Credential `json:"credentials"`
 	ActiveCredential *int         `json:"active_credential"`
 	LHost            string       `json:"lhost"`
@@ -75,8 +69,7 @@ type State struct {
 func Default() *State {
 	return &State{
 		Version:     Version,
-		Targets:     []Target{},
-		Domains:     []Domain{},
+		Hosts:       []Host{},
 		Credentials: []Credential{},
 	}
 }
@@ -84,10 +77,8 @@ func Default() *State {
 // Label returns the singular user-facing label for a kind.
 func (k Kind) Label() string {
 	switch k {
-	case KindTarget:
-		return "target"
-	case KindDomain:
-		return "domain"
+	case KindHost:
+		return "host"
 	case KindCredential:
 		return "credential"
 	default:
@@ -98,10 +89,8 @@ func (k Kind) Label() string {
 // Title returns the plural section title for a kind.
 func (k Kind) Title() string {
 	switch k {
-	case KindTarget:
-		return "Targets"
-	case KindDomain:
-		return "Domains"
+	case KindHost:
+		return "Hosts"
 	case KindCredential:
 		return "Credentials"
 	default:
@@ -110,27 +99,21 @@ func (k Kind) Title() string {
 }
 
 // AllKinds lists the collections in display order.
-var AllKinds = []Kind{KindTarget, KindDomain, KindCredential}
+var AllKinds = []Kind{KindHost, KindCredential}
 
 // List returns a copy of the entries for kind in generic form.
 func (s *State) List(kind Kind) []Item {
 	switch kind {
-	case KindTarget:
-		out := make([]Item, 0, len(s.Targets))
-		for _, e := range s.Targets {
-			out = append(out, Item{ID: e.ID, Value: e.Value, Note: e.Note})
-		}
-		return out
-	case KindDomain:
-		out := make([]Item, 0, len(s.Domains))
-		for _, e := range s.Domains {
-			out = append(out, Item{ID: e.ID, Value: e.Value, Note: e.Note})
+	case KindHost:
+		out := make([]Item, 0, len(s.Hosts))
+		for _, e := range s.Hosts {
+			out = append(out, Item{ID: e.ID, IP: e.IP, URL: e.URL, Note: e.Note})
 		}
 		return out
 	case KindCredential:
 		out := make([]Item, 0, len(s.Credentials))
 		for _, e := range s.Credentials {
-			out = append(out, Item{ID: e.ID, Value: e.Username, Password: e.Password, Note: e.Note})
+			out = append(out, Item{ID: e.ID, Username: e.Username, Password: e.Password, Note: e.Note})
 		}
 		return out
 	default:
@@ -142,10 +125,8 @@ func (s *State) List(kind Kind) []Item {
 func (s *State) ActiveID(kind Kind) *int {
 	var id *int
 	switch kind {
-	case KindTarget:
-		id = s.ActiveTarget
-	case KindDomain:
-		id = s.ActiveDomain
+	case KindHost:
+		id = s.ActiveHost
 	case KindCredential:
 		id = s.ActiveCredential
 	}
@@ -158,10 +139,8 @@ func (s *State) ActiveID(kind Kind) *int {
 
 func (s *State) setActiveID(kind Kind, id *int) {
 	switch kind {
-	case KindTarget:
-		s.ActiveTarget = id
-	case KindDomain:
-		s.ActiveDomain = id
+	case KindHost:
+		s.ActiveHost = id
 	case KindCredential:
 		s.ActiveCredential = id
 	}
@@ -217,6 +196,42 @@ func CleanLine(value, label string) (string, error) {
 	return text, nil
 }
 
+func cleanOptionalLine(value, label string) (string, error) {
+	if strings.TrimSpace(value) == "" {
+		return "", nil
+	}
+	return CleanLine(value, label)
+}
+
+// CleanIP validates an optional IP address.
+func CleanIP(value string) (string, error) {
+	clean, err := cleanOptionalLine(value, "IP")
+	if err != nil || clean == "" {
+		return clean, err
+	}
+	if net.ParseIP(clean) == nil {
+		return "", fmt.Errorf("invalid IP address '%s'", Sanitize(clean))
+	}
+	return clean, nil
+}
+
+// CleanURL validates an optional URL/domain value.
+func CleanURL(value string) (string, error) {
+	return cleanOptionalLine(value, "URL")
+}
+
+// ClassifyHostValue decides whether a free-form value is an IP or a URL/domain.
+func ClassifyHostValue(value string) (ip, url string) {
+	text := strings.TrimSpace(value)
+	if text == "" {
+		return "", ""
+	}
+	if net.ParseIP(text) != nil {
+		return text, ""
+	}
+	return "", text
+}
+
 // CleanNote normalizes a note into a trimmed single line.
 func CleanNote(note string) string {
 	text := strings.TrimSpace(note)
@@ -235,42 +250,34 @@ func CleanNote(note string) string {
 	return strings.TrimSpace(text)
 }
 
-// AddValue adds a target or domain entry.
-func (s *State) AddValue(kind Kind, value, note string, activate bool) (Item, error) {
-	if kind != KindTarget && kind != KindDomain {
-		return Item{}, fmt.Errorf("cannot add a value to %s", kind.Label())
-	}
-	clean, err := CleanLine(value, kind.Label())
+// AddHost adds a host entry with an IP, URL, or both.
+func (s *State) AddHost(ip, url, note string, activate bool) (Item, error) {
+	cleanIP, err := CleanIP(ip)
 	if err != nil {
 		return Item{}, err
 	}
-	for _, existing := range s.List(kind) {
-		if existing.Value == clean {
-			return Item{}, fmt.Errorf("%s '%s' already exists (#%d)", kind.Label(), clean, existing.ID)
+	cleanURL, err := CleanURL(url)
+	if err != nil {
+		return Item{}, err
+	}
+	if cleanIP == "" && cleanURL == "" {
+		return Item{}, errors.New("host requires an IP, URL, or both")
+	}
+	for _, existing := range s.Hosts {
+		if cleanIP != "" && existing.IP == cleanIP {
+			return Item{}, fmt.Errorf("host with IP '%s' already exists (#%d)", Sanitize(cleanIP), existing.ID)
+		}
+		if cleanURL != "" && existing.URL == cleanURL {
+			return Item{}, fmt.Errorf("host with URL '%s' already exists (#%d)", Sanitize(cleanURL), existing.ID)
 		}
 	}
-	item := Item{ID: s.nextID(kind), Value: clean, Note: CleanNote(note)}
-	switch kind {
-	case KindTarget:
-		s.Targets = append(s.Targets, Target{ID: item.ID, Value: item.Value, Note: item.Note})
-	case KindDomain:
-		s.Domains = append(s.Domains, Domain{ID: item.ID, Value: item.Value, Note: item.Note})
+	host := Host{ID: s.nextID(KindHost), IP: cleanIP, URL: cleanURL, Note: CleanNote(note)}
+	s.Hosts = append(s.Hosts, host)
+	if activate || s.Active(KindHost) == nil {
+		id := host.ID
+		s.setActiveID(KindHost, &id)
 	}
-	if activate || s.Active(kind) == nil {
-		id := item.ID
-		s.setActiveID(kind, &id)
-	}
-	return item, nil
-}
-
-// AddTarget adds a target entry.
-func (s *State) AddTarget(value, note string, activate bool) (Item, error) {
-	return s.AddValue(KindTarget, value, note, activate)
-}
-
-// AddDomain adds a domain entry.
-func (s *State) AddDomain(value, note string, activate bool) (Item, error) {
-	return s.AddValue(KindDomain, value, note, activate)
+	return Item{ID: host.ID, IP: host.IP, URL: host.URL, Note: host.Note}, nil
 }
 
 // AddCredential adds a credential entry.
@@ -284,10 +291,10 @@ func (s *State) AddCredential(username, password, note string, activate bool) (I
 			return Item{}, fmt.Errorf("credential '%s' already exists (#%d)", cleanUser, existing.ID)
 		}
 	}
-	item := Item{ID: s.nextID(KindCredential), Value: cleanUser, Password: password, Note: CleanNote(note)}
+	item := Item{ID: s.nextID(KindCredential), Username: cleanUser, Password: password, Note: CleanNote(note)}
 	s.Credentials = append(s.Credentials, Credential{
 		ID:       item.ID,
-		Username: item.Value,
+		Username: item.Username,
 		Password: item.Password,
 		Note:     item.Note,
 	})
@@ -321,17 +328,10 @@ func (s *State) Delete(kind Kind, id int) (Item, error) {
 		return Item{}, err
 	}
 	switch kind {
-	case KindTarget:
-		for i, e := range s.Targets {
+	case KindHost:
+		for i, e := range s.Hosts {
 			if e.ID == id {
-				s.Targets = append(s.Targets[:i], s.Targets[i+1:]...)
-				break
-			}
-		}
-	case KindDomain:
-		for i, e := range s.Domains {
-			if e.ID == id {
-				s.Domains = append(s.Domains[:i], s.Domains[i+1:]...)
+				s.Hosts = append(s.Hosts[:i], s.Hosts[i+1:]...)
 				break
 			}
 		}
@@ -357,16 +357,10 @@ func (s *State) SetNote(kind Kind, id int, note string) (Item, error) {
 	}
 	clean := CleanNote(note)
 	switch kind {
-	case KindTarget:
-		for i := range s.Targets {
-			if s.Targets[i].ID == id {
-				s.Targets[i].Note = clean
-			}
-		}
-	case KindDomain:
-		for i := range s.Domains {
-			if s.Domains[i].ID == id {
-				s.Domains[i].Note = clean
+	case KindHost:
+		for i := range s.Hosts {
+			if s.Hosts[i].ID == id {
+				s.Hosts[i].Note = clean
 			}
 		}
 	case KindCredential:
@@ -378,6 +372,99 @@ func (s *State) SetNote(kind Kind, id int, note string) (Item, error) {
 	}
 	item.Note = clean
 	return item, nil
+}
+
+// CombineCandidates returns hosts that can be combined with host id.
+func (s *State) CombineCandidates(id int) []Item {
+	var source *Host
+	for i := range s.Hosts {
+		if s.Hosts[i].ID == id {
+			source = &s.Hosts[i]
+			break
+		}
+	}
+	if source == nil {
+		return nil
+	}
+	wantURLOnly := source.IP != "" && source.URL == ""
+	wantIPOnly := source.URL != "" && source.IP == ""
+	if !wantURLOnly && !wantIPOnly {
+		return nil
+	}
+	var out []Item
+	for _, h := range s.Hosts {
+		if h.ID == source.ID {
+			continue
+		}
+		if wantURLOnly && h.IP == "" && h.URL != "" {
+			out = append(out, Item{ID: h.ID, IP: h.IP, URL: h.URL, Note: h.Note})
+		}
+		if wantIPOnly && h.IP != "" && h.URL == "" {
+			out = append(out, Item{ID: h.ID, IP: h.IP, URL: h.URL, Note: h.Note})
+		}
+	}
+	return out
+}
+
+// CombineHosts merges an IP-only host with a URL-only host into one host.
+func (s *State) CombineHosts(idA, idB int) (Item, error) {
+	idxA, idxB := -1, -1
+	for i := range s.Hosts {
+		if s.Hosts[i].ID == idA {
+			idxA = i
+		}
+		if s.Hosts[i].ID == idB {
+			idxB = i
+		}
+	}
+	if idxA == -1 {
+		return Item{}, fmt.Errorf("host #%d not found", idA)
+	}
+	if idxB == -1 {
+		return Item{}, fmt.Errorf("host #%d not found", idB)
+	}
+	if idA == idB {
+		return Item{}, errors.New("cannot combine a host with itself")
+	}
+	a, b := s.Hosts[idxA], s.Hosts[idxB]
+	aIPOnly := a.IP != "" && a.URL == ""
+	aURLOnly := a.URL != "" && a.IP == ""
+	bIPOnly := b.IP != "" && b.URL == ""
+	bURLOnly := b.URL != "" && b.IP == ""
+	var ipHost, urlHost Host
+	switch {
+	case aIPOnly && bURLOnly:
+		ipHost, urlHost = a, b
+	case bIPOnly && aURLOnly:
+		ipHost, urlHost = b, a
+	default:
+		return Item{}, errors.New("combine requires one IP-only host and one URL-only host")
+	}
+	merged := ipHost
+	merged.URL = urlHost.URL
+	switch {
+	case merged.Note == "":
+		merged.Note = urlHost.Note
+	case urlHost.Note != "" && urlHost.Note != merged.Note:
+		merged.Note = merged.Note + "; " + urlHost.Note
+	}
+	hosts := make([]Host, 0, len(s.Hosts)-1)
+	for _, h := range s.Hosts {
+		switch h.ID {
+		case urlHost.ID:
+			continue
+		case ipHost.ID:
+			hosts = append(hosts, merged)
+		default:
+			hosts = append(hosts, h)
+		}
+	}
+	s.Hosts = hosts
+	if s.ActiveHost != nil && *s.ActiveHost == urlHost.ID {
+		id := merged.ID
+		s.ActiveHost = &id
+	}
+	return Item{ID: merged.ID, IP: merged.IP, URL: merged.URL, Note: merged.Note}, nil
 }
 
 // SetLHost validates and sets LHOST.
@@ -419,9 +506,16 @@ func Describe(kind Kind, item Item) string {
 		if password == "" {
 			password = "(empty)"
 		}
-		text = fmt.Sprintf("%s / %s", item.Value, password)
+		text = fmt.Sprintf("%s / %s", item.Username, password)
 	} else {
-		text = item.Value
+		parts := make([]string, 0, 2)
+		if item.IP != "" {
+			parts = append(parts, item.IP)
+		}
+		if item.URL != "" {
+			parts = append(parts, item.URL)
+		}
+		text = strings.Join(parts, " / ")
 	}
 	if item.Note != "" {
 		text += " - " + item.Note
@@ -431,8 +525,7 @@ func Describe(kind Kind, item Item) string {
 
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
 
-// ShellQuote quotes a string for safe use in POSIX shells, matching the
-// behavior of Python's shlex.quote.
+// ShellQuote quotes a string for safe use in POSIX shells.
 func ShellQuote(s string) string {
 	if s == "" {
 		return "''"
@@ -445,22 +538,28 @@ func ShellQuote(s string) string {
 
 // ShellEnvScript renders the shell exports for the active values.
 func (s *State) ShellEnvScript() string {
-	lines := []string{"# Generated by lootbox; do not edit."}
-
-	if target := s.Active(KindTarget); target != nil {
-		lines = append(lines, "export LB_TARGET="+ShellQuote(target.Value))
-	} else {
-		lines = append(lines, "unset LB_TARGET")
+	lines := []string{
+		"# Generated by lootbox; do not edit.",
+		"unset LB_TARGET",
+		"unset LB_DOMAIN",
 	}
-
-	if domain := s.Active(KindDomain); domain != nil {
-		lines = append(lines, "export LB_DOMAIN="+ShellQuote(domain.Value))
+	if host := s.Active(KindHost); host != nil {
+		if host.IP != "" {
+			lines = append(lines, "export LB_IP="+ShellQuote(host.IP))
+		} else {
+			lines = append(lines, "unset LB_IP")
+		}
+		if host.URL != "" {
+			lines = append(lines, "export LB_URL="+ShellQuote(host.URL))
+		} else {
+			lines = append(lines, "unset LB_URL")
+		}
 	} else {
-		lines = append(lines, "unset LB_DOMAIN")
+		lines = append(lines, "unset LB_IP", "unset LB_URL")
 	}
 
 	if cred := s.Active(KindCredential); cred != nil {
-		lines = append(lines, "export LB_USER="+ShellQuote(cred.Value))
+		lines = append(lines, "export LB_USER="+ShellQuote(cred.Username))
 		lines = append(lines, "export LB_PASS="+ShellQuote(cred.Password))
 	} else {
 		lines = append(lines, "unset LB_USER")
@@ -694,58 +793,6 @@ func normalize(raw any) (*State, error) {
 		return id, nil
 	}
 
-	targets, err := parseEntries("targets")
-	if err != nil {
-		return nil, err
-	}
-	seen := map[int]bool{}
-	for _, entry := range targets {
-		id, err := parseID("targets", entry, seen)
-		if err != nil {
-			return nil, err
-		}
-		s.Targets = append(s.Targets, Target{
-			ID:    id,
-			Value: toString(entry["value"]),
-			Note:  toString(entry["note"]),
-		})
-	}
-
-	domains, err := parseEntries("domains")
-	if err != nil {
-		return nil, err
-	}
-	seen = map[int]bool{}
-	for _, entry := range domains {
-		id, err := parseID("domains", entry, seen)
-		if err != nil {
-			return nil, err
-		}
-		s.Domains = append(s.Domains, Domain{
-			ID:    id,
-			Value: toString(entry["value"]),
-			Note:  toString(entry["note"]),
-		})
-	}
-
-	creds, err := parseEntries("credentials")
-	if err != nil {
-		return nil, err
-	}
-	seen = map[int]bool{}
-	for _, entry := range creds {
-		id, err := parseID("credentials", entry, seen)
-		if err != nil {
-			return nil, err
-		}
-		s.Credentials = append(s.Credentials, Credential{
-			ID:       id,
-			Username: toString(entry["username"]),
-			Password: toString(entry["password"]),
-			Note:     toString(entry["note"]),
-		})
-	}
-
 	parseActive := func(field string) *int {
 		value, exists := obj[field]
 		if !exists || value == nil {
@@ -759,12 +806,142 @@ func normalize(raw any) (*State, error) {
 		}
 		return nil
 	}
-	s.ActiveTarget = parseActive("active_target")
-	s.ActiveDomain = parseActive("active_domain")
-	s.ActiveCredential = parseActive("active_credential")
 
+	if _, hasHosts := obj["hosts"]; hasHosts {
+		hosts, err := parseEntries("hosts")
+		if err != nil {
+			return nil, err
+		}
+		seen := map[int]bool{}
+		for _, entry := range hosts {
+			id, err := parseID("hosts", entry, seen)
+			if err != nil {
+				return nil, err
+			}
+			ip := strings.TrimSpace(toString(entry["ip"]))
+			url := strings.TrimSpace(toString(entry["url"]))
+			note := toString(entry["note"])
+			if ip == "" && url == "" {
+				return nil, fmt.Errorf("state field 'hosts' contains host #%d without an IP or URL", id)
+			}
+			if ip != "" && net.ParseIP(ip) == nil {
+				return nil, fmt.Errorf("state field 'hosts' contains host #%d with invalid IP '%s'", id, Sanitize(ip))
+			}
+			s.Hosts = append(s.Hosts, Host{ID: id, IP: ip, URL: url, Note: note})
+		}
+		s.ActiveHost = parseActive("active_host")
+	} else {
+		// Migrate legacy targets/domains into unified hosts.
+		migrateErr := migrateLegacyHosts(s, obj, parseEntries, parseID, parseActive)
+		if migrateErr != nil {
+			return nil, migrateErr
+		}
+	}
+
+	creds, err := parseEntries("credentials")
+	if err != nil {
+		return nil, err
+	}
+	seen := map[int]bool{}
+	for _, entry := range creds {
+		id, err := parseID("credentials", entry, seen)
+		if err != nil {
+			return nil, err
+		}
+		s.Credentials = append(s.Credentials, Credential{
+			ID:       id,
+			Username: toString(entry["username"]),
+			Password: toString(entry["password"]),
+			Note:     toString(entry["note"]),
+		})
+	}
+	s.ActiveCredential = parseActive("active_credential")
 	s.LHost = toString(obj["lhost"])
 	s.LPort = toString(obj["lport"])
 	s.Version = Version
 	return s, nil
+}
+
+func migrateLegacyHosts(
+	s *State,
+	obj map[string]any,
+	parseEntries func(string) ([]map[string]any, error),
+	parseID func(string, map[string]any, map[int]bool) (int, error),
+	parseActive func(string) *int,
+) error {
+	targets, err := parseEntries("targets")
+	if err != nil {
+		return err
+	}
+	domains, err := parseEntries("domains")
+	if err != nil {
+		return err
+	}
+	nextID := 1
+	targetMap := map[int]int{}
+	seen := map[int]bool{}
+	for _, entry := range targets {
+		oldID, err := parseID("targets", entry, seen)
+		if err != nil {
+			return err
+		}
+		value := strings.TrimSpace(toString(entry["value"]))
+		ip, url := ClassifyHostValue(value)
+		if ip == "" && url == "" {
+			continue
+		}
+		host := Host{ID: nextID, IP: ip, URL: url, Note: toString(entry["note"])}
+		s.Hosts = append(s.Hosts, host)
+		targetMap[oldID] = nextID
+		nextID++
+	}
+	domainMap := map[int]int{}
+	seen = map[int]bool{}
+	for _, entry := range domains {
+		oldID, err := parseID("domains", entry, seen)
+		if err != nil {
+			return err
+		}
+		value := strings.TrimSpace(toString(entry["value"]))
+		if value == "" {
+			continue
+		}
+		host := Host{ID: nextID, URL: value, Note: toString(entry["note"])}
+		s.Hosts = append(s.Hosts, host)
+		domainMap[oldID] = nextID
+		nextID++
+	}
+	var targetHostID, domainHostID *int
+	if old := parseActive("active_target"); old != nil {
+		if id, ok := targetMap[*old]; ok {
+			targetHostID = &id
+		}
+	}
+	if old := parseActive("active_domain"); old != nil {
+		if id, ok := domainMap[*old]; ok {
+			domainHostID = &id
+		}
+	}
+	switch {
+	case targetHostID != nil && domainHostID != nil:
+		combined := false
+		if _, err := s.CombineHosts(*targetHostID, *domainHostID); err == nil {
+			combined = true
+		}
+		if combined {
+			id := *targetHostID
+			s.ActiveHost = &id
+		} else {
+			id := *targetHostID
+			s.ActiveHost = &id
+		}
+	case targetHostID != nil:
+		id := *targetHostID
+		s.ActiveHost = &id
+	case domainHostID != nil:
+		id := *domainHostID
+		s.ActiveHost = &id
+	}
+	_ = obj
+	return nil
 }

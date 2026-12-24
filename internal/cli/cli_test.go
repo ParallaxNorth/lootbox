@@ -104,28 +104,31 @@ func (e *cliEnv) envValue(name string) string {
 func TestFullCLIWorkflow(t *testing.T) {
 	e := newCLIEnv(t)
 
-	out := e.mustRun("target", "add", "10.10.10.10", "--note", "initial host")
+	out := e.mustRun("host", "add", "10.10.10.10", "--note", "initial host")
 	if !strings.Contains(out, "(active)") {
 		t.Fatalf("expected active marker, got %q", out)
 	}
-	e.mustRun("target", "add", "10.10.10.25", "--note", "pivot target")
-	listing := e.mustRun("target", "list")
+	e.mustRun("host", "add", "10.10.10.25", "--note", "pivot target")
+	listing := e.mustRun("host", "list")
 	if !strings.Contains(listing, "* #1") || !strings.Contains(listing, "10.10.10.25") {
 		t.Fatalf("unexpected listing: %q", listing)
 	}
-	if got := e.envValue("LB_TARGET"); got != "10.10.10.10" {
-		t.Fatalf("LB_TARGET = %q", got)
+	if got := e.envValue("LB_IP"); got != "10.10.10.10" {
+		t.Fatalf("LB_IP = %q", got)
+	}
+	if got := e.envValue("LB_URL"); got != "" {
+		t.Fatalf("LB_URL should be clear for IP-only host, got %q", got)
 	}
 
-	e.mustRun("target", "use", "2")
-	if got := e.envValue("LB_TARGET"); got != "10.10.10.25" {
-		t.Fatalf("LB_TARGET after use = %q", got)
+	e.mustRun("host", "use", "2")
+	if got := e.envValue("LB_IP"); got != "10.10.10.25" {
+		t.Fatalf("LB_IP after use = %q", got)
 	}
-	e.mustRun("target", "note", "2", "domain", "controller")
+	e.mustRun("host", "note", "2", "domain", "controller")
 	var data struct {
-		Targets []struct {
+		Hosts []struct {
 			Note string `json:"note"`
-		} `json:"targets"`
+		} `json:"hosts"`
 	}
 	raw, err := os.ReadFile(e.statePath)
 	if err != nil {
@@ -134,22 +137,42 @@ func TestFullCLIWorkflow(t *testing.T) {
 	if err := json.Unmarshal(raw, &data); err != nil {
 		t.Fatal(err)
 	}
-	if data.Targets[1].Note != "domain controller" {
-		t.Fatalf("note = %q", data.Targets[1].Note)
+	if data.Hosts[1].Note != "domain controller" {
+		t.Fatalf("note = %q", data.Hosts[1].Note)
 	}
-	e.mustRun("target", "note", "2")
+	e.mustRun("host", "note", "2")
 	raw, _ = os.ReadFile(e.statePath)
 	if err := json.Unmarshal(raw, &data); err != nil {
 		t.Fatal(err)
 	}
-	if data.Targets[1].Note != "" {
-		t.Fatalf("note should be cleared, got %q", data.Targets[1].Note)
+	if data.Hosts[1].Note != "" {
+		t.Fatalf("note should be cleared, got %q", data.Hosts[1].Note)
 	}
 
-	e.mustRun("domain", "add", "corp.local")
-	if got := e.envValue("LB_DOMAIN"); got != "corp.local" {
-		t.Fatalf("LB_DOMAIN = %q", got)
+	// URL-only host clears LB_IP; combined host sets both.
+	e.mustRun("host", "add", "--url", "corp.local", "--active")
+	if got := e.envValue("LB_URL"); got != "corp.local" {
+		t.Fatalf("LB_URL = %q", got)
 	}
+	if got := e.envValue("LB_IP"); got != "" {
+		t.Fatalf("LB_IP should be clear for URL-only host, got %q", got)
+	}
+	e.mustRun("host", "add", "10.10.10.30", "--url", "web.corp.local", "--active")
+	if got := e.envValue("LB_IP"); got != "10.10.10.30" {
+		t.Fatalf("LB_IP combined = %q", got)
+	}
+	if got := e.envValue("LB_URL"); got != "web.corp.local" {
+		t.Fatalf("LB_URL combined = %q", got)
+	}
+	// Switch back to IP-only host #2: LB_URL must be cleared.
+	e.mustRun("host", "use", "2")
+	if got := e.envValue("LB_IP"); got != "10.10.10.25" {
+		t.Fatalf("LB_IP after use = %q", got)
+	}
+	if got := e.envValue("LB_URL"); got != "" {
+		t.Fatalf("LB_URL should be cleared when selecting IP-only host, got %q", got)
+	}
+
 	e.mustRun("cred", "add", "alice", "--password", "s3cret!", "--note", "share")
 	if got := e.envValue("LB_USER"); got != "alice" {
 		t.Fatalf("LB_USER = %q", got)
@@ -184,8 +207,8 @@ func TestFullCLIWorkflow(t *testing.T) {
 	}
 	status := e.mustRun("status")
 	for _, want := range []string{
-		"LB_TARGET  #2 10.10.10.25",
-		"LB_DOMAIN  #1 corp.local",
+		"LB_IP      #2 10.10.10.25",
+		"LB_URL     (unset)",
 		"LB_USER    (unset)",
 		"LHOST   10.10.14.20",
 		"LPORT   4444",
@@ -195,14 +218,14 @@ func TestFullCLIWorkflow(t *testing.T) {
 		}
 	}
 	envOut := e.mustRun("env")
-	if !strings.Contains(envOut, "export LB_TARGET=10.10.10.25") || !strings.Contains(envOut, "export LPORT=4444") {
+	if !strings.Contains(envOut, "export LB_IP=10.10.10.25") || !strings.Contains(envOut, "unset LB_URL") || !strings.Contains(envOut, "export LPORT=4444") {
 		t.Fatalf("unexpected env output:\n%s", envOut)
 	}
 
-	e.mustRun("target", "rm", "2")
+	e.mustRun("host", "rm", "2")
 	envText, _ = os.ReadFile(e.envPath)
-	if !strings.Contains(string(envText), "unset LB_TARGET") {
-		t.Fatalf("env file should unset LB_TARGET: %s", envText)
+	if !strings.Contains(string(envText), "unset LB_IP") || !strings.Contains(string(envText), "unset LB_URL") {
+		t.Fatalf("env file should unset host variables: %s", envText)
 	}
 	e.mustRun("lhost", "clear")
 	if got := e.envValue("LHOST"); got != "" {
@@ -215,17 +238,14 @@ func TestFullCLIWorkflow(t *testing.T) {
 
 func TestAliasesAndDefaultActions(t *testing.T) {
 	e := newCLIEnv(t)
-	e.mustRun("t", "add", "10.10.10.1")
-	e.mustRun("d", "add", "example.test")
+	e.mustRun("host", "add", "10.10.10.1")
+	e.mustRun("host", "add", "--url", "example.test")
 	e.mustRun("c", "add", "admin", "-p", "hunter2")
 	e.mustRun("lh", "set", "192.0.2.10")
 	e.mustRun("lp", "set", "443")
 
-	if out := e.mustRun("targets"); !strings.Contains(out, "10.10.10.1") {
-		t.Fatalf("default target list = %q", out)
-	}
-	if out := e.mustRun("domains"); !strings.Contains(out, "example.test") {
-		t.Fatalf("default domain list = %q", out)
+	if out := e.mustRun("hosts"); !strings.Contains(out, "10.10.10.1") || !strings.Contains(out, "example.test") {
+		t.Fatalf("default host list = %q", out)
 	}
 	if out := e.mustRun("creds"); !strings.Contains(out, "admin / ••••••••") || strings.Contains(out, "hunter2") {
 		t.Fatalf("cred list should mask passwords by default: %q", out)
@@ -239,11 +259,11 @@ func TestAliasesAndDefaultActions(t *testing.T) {
 	if out := e.mustRun("lp"); out != "LPORT=443\n" {
 		t.Fatalf("lport default = %q", out)
 	}
-	e.mustRun("target", "unset")
-	if out := e.mustRun("target", "list"); out != "    #1   10.10.10.1\n" {
-		t.Fatalf("target list after unset = %q", out)
+	e.mustRun("host", "unset")
+	if out := e.mustRun("host", "list"); out != "    #1   10.10.10.1\n    #2   example.test\n" {
+		t.Fatalf("host list after unset = %q", out)
 	}
-	if out := e.mustRun("show"); !strings.Contains(out, "LB_TARGET  (unset)") {
+	if out := e.mustRun("show"); !strings.Contains(out, "LB_IP      (unset)") || !strings.Contains(out, "LB_URL     (unset)") {
 		t.Fatalf("status alias = %q", out)
 	}
 }
@@ -253,20 +273,23 @@ func TestCLIErrors(t *testing.T) {
 	if _, err := e.run("lport", "set", "99999"); err == nil || !strings.Contains(err.Error(), "invalid port") {
 		t.Fatalf("expected invalid port error, got %v", err)
 	}
-	e.mustRun("target", "add", "10.10.10.10")
-	if _, err := e.run("target", "add", "10.10.10.10"); err == nil || !strings.Contains(err.Error(), "already exists") {
+	e.mustRun("host", "add", "10.10.10.10")
+	if _, err := e.run("host", "add", "10.10.10.10"); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected duplicate error, got %v", err)
 	}
-	if _, err := e.run("target", "use", "99"); err == nil || !strings.Contains(err.Error(), "not found") {
+	if _, err := e.run("host", "use", "99"); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("expected not found error, got %v", err)
 	}
-	if _, err := e.run("target", "use", "abc"); err == nil || !strings.Contains(err.Error(), "invalid id") {
+	if _, err := e.run("host", "use", "abc"); err == nil || !strings.Contains(err.Error(), "invalid id") {
 		t.Fatalf("expected invalid id error, got %v", err)
 	}
-	if _, err := e.run("target", "add"); err == nil {
-		t.Fatalf("expected missing arg error")
+	if _, err := e.run("host", "add"); err == nil || !strings.Contains(err.Error(), "requires an IP") {
+		t.Fatalf("expected missing host fields error, got %v", err)
 	}
-	if _, err := e.run("target", "bogus"); err == nil {
+	if _, err := e.run("host", "add", "--ip", "not-an-ip"); err == nil || !strings.Contains(err.Error(), "invalid IP") {
+		t.Fatalf("expected invalid IP error, got %v", err)
+	}
+	if _, err := e.run("host", "bogus"); err == nil {
 		t.Fatalf("expected unknown command error")
 	}
 }
@@ -319,7 +342,7 @@ func TestVersionAndHelp(t *testing.T) {
 	if err := root.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Usage:", "status", "env", "tui", "target", "domain", "cred", "lhost", "lport"} {
+	for _, want := range []string{"Usage:", "status", "env", "tui", "host", "cred", "lhost", "lport", "workspace"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("help missing %q:\n%s", want, out.String())
 		}
@@ -328,7 +351,7 @@ func TestVersionAndHelp(t *testing.T) {
 
 func TestPreRunRefreshesEnvFile(t *testing.T) {
 	e := newCLIEnv(t)
-	e.mustRun("target", "add", "10.10.10.10")
+	e.mustRun("host", "add", "10.10.10.10")
 	if err := os.Remove(e.envPath); err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +360,7 @@ func TestPreRunRefreshesEnvFile(t *testing.T) {
 		t.Fatalf("env file was not regenerated: %v", err)
 	}
 	content, _ := os.ReadFile(e.envPath)
-	if !strings.Contains(string(content), "export LB_TARGET=10.10.10.10") {
+	if !strings.Contains(string(content), "export LB_IP=10.10.10.10") {
 		t.Fatalf("unexpected env file: %s", content)
 	}
 }
@@ -379,8 +402,8 @@ func TestSecretsMaskedByDefaultAndPasswordStdin(t *testing.T) {
 
 func TestDeactivateCLI(t *testing.T) {
 	e := newCLIEnv(t)
-	e.mustRun("target", "add", "10.10.10.10", "--note", "keep me")
-	e.mustRun("domain", "add", "corp.local")
+	e.mustRun("host", "add", "10.10.10.10", "--note", "keep me")
+	e.mustRun("host", "add", "--url", "corp.local")
 	e.mustRun("cred", "add", "alice", "--password", "s3cret")
 	e.mustRun("lhost", "set", "10.10.14.20")
 	e.mustRun("lport", "set", "4444")
@@ -393,7 +416,7 @@ func TestDeactivateCLI(t *testing.T) {
 	}
 
 	out := e.mustRun("deactivate", "--yes", "--shell")
-	for _, want := range []string{"unset LB_TARGET", "unset LB_DOMAIN", "unset LB_USER", "unset LB_PASS", "unset LHOST", "unset LPORT"} {
+	for _, want := range []string{"unset LB_IP", "unset LB_URL", "unset LB_USER", "unset LB_PASS", "unset LHOST", "unset LPORT"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("--shell output missing %q:\n%s", want, out)
 		}
@@ -407,11 +430,9 @@ func TestDeactivateCLI(t *testing.T) {
 		t.Fatalf("state file should remain: %v", err)
 	}
 	var data struct {
-		Targets          []any  `json:"targets"`
-		Domains          []any  `json:"domains"`
+		Hosts            []any  `json:"hosts"`
 		Credentials      []any  `json:"credentials"`
-		ActiveTarget     any    `json:"active_target"`
-		ActiveDomain     any    `json:"active_domain"`
+		ActiveHost       any    `json:"active_host"`
 		ActiveCredential any    `json:"active_credential"`
 		LHost            string `json:"lhost"`
 		LPort            string `json:"lport"`
@@ -419,15 +440,14 @@ func TestDeactivateCLI(t *testing.T) {
 	if err := json.Unmarshal(raw, &data); err != nil {
 		t.Fatal(err)
 	}
-	if len(data.Targets) != 1 || len(data.Domains) != 1 || len(data.Credentials) != 1 {
+	if len(data.Hosts) != 2 || len(data.Credentials) != 1 {
 		t.Fatalf("deactivate must keep stored entries: %s", raw)
 	}
-	if data.ActiveTarget != nil || data.ActiveDomain != nil || data.ActiveCredential != nil || data.LHost != "" || data.LPort != "" {
+	if data.ActiveHost != nil || data.ActiveCredential != nil || data.LHost != "" || data.LPort != "" {
 		t.Fatalf("deactivate must clear active values: %s", raw)
 	}
-	// Subsequent commands should not recreate the env file when nothing is active.
 	status := e.mustRun("status")
-	if !strings.Contains(status, "LB_TARGET  (unset)") {
+	if !strings.Contains(status, "LB_IP      (unset)") || !strings.Contains(status, "LB_URL     (unset)") {
 		t.Fatalf("unexpected status after deactivate:\n%s", status)
 	}
 	if _, err := os.Stat(e.envPath); !os.IsNotExist(err) {
@@ -437,7 +457,7 @@ func TestDeactivateCLI(t *testing.T) {
 
 func TestNukeCLI(t *testing.T) {
 	e := newCLIEnv(t)
-	e.mustRun("target", "add", "10.10.10.10")
+	e.mustRun("host", "add", "10.10.10.10")
 	if _, err := e.run("nuke"); err == nil || !strings.Contains(err.Error(), "--yes") {
 		t.Fatalf("expected non-interactive refusal without --yes, got %v", err)
 	}
@@ -446,7 +466,7 @@ func TestNukeCLI(t *testing.T) {
 	}
 
 	out := e.mustRun("nuke", "--yes", "--shell")
-	if !strings.Contains(out, "unset LB_TARGET") || !strings.Contains(out, "unset LB_PASS") {
+	if !strings.Contains(out, "unset LB_IP") || !strings.Contains(out, "unset LB_PASS") {
 		t.Fatalf("nuke --shell output missing unsets: %q", out)
 	}
 	for _, path := range []string{e.statePath, e.envPath} {
@@ -509,9 +529,9 @@ func TestWorkspaceCLI(t *testing.T) {
 	if !strings.Contains(out, "* Default") {
 		t.Fatalf("first workspace list should show active Default: %q", out)
 	}
-	e.mustRun("target", "add", "10.10.10.1")
-	if got := e.envValue("LB_TARGET"); got != "10.10.10.1" {
-		t.Fatalf("default LB_TARGET = %q", got)
+	e.mustRun("host", "add", "10.10.10.1")
+	if got := e.envValue("LB_IP"); got != "10.10.10.1" {
+		t.Fatalf("default LB_IP = %q", got)
 	}
 
 	out = e.mustRun("workspace", "create", "Client", "A")
@@ -530,27 +550,27 @@ func TestWorkspaceCLI(t *testing.T) {
 		t.Fatalf("unexpected workspace listing: %q", out)
 	}
 
-	e.mustRun("target", "add", "10.10.10.2")
-	if got := e.envValue("LB_TARGET"); got != "10.10.10.2" {
-		t.Fatalf("client LB_TARGET = %q", got)
+	e.mustRun("host", "add", "10.10.10.2")
+	if got := e.envValue("LB_IP"); got != "10.10.10.2" {
+		t.Fatalf("client LB_IP = %q", got)
 	}
 	defState, err := state.Load(e.statePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(defState.Targets) != 1 || defState.Targets[0].Value != "10.10.10.1" {
-		t.Fatalf("default lootbox was not isolated: %+v", defState.Targets)
+	if len(defState.Hosts) != 1 || defState.Hosts[0].IP != "10.10.10.1" {
+		t.Fatalf("default lootbox was not isolated: %+v", defState.Hosts)
 	}
 
 	out = e.mustRun("workspace", "use", "default")
 	if !strings.Contains(out, "Active lootbox is now 'Default'") {
 		t.Fatalf("unexpected switch output: %q", out)
 	}
-	if got := e.envValue("LB_TARGET"); got != "10.10.10.1" {
+	if got := e.envValue("LB_IP"); got != "10.10.10.1" {
 		t.Fatalf("env not updated for Default: %q", got)
 	}
 	e.mustRun("workspace", "use", "client a")
-	if got := e.envValue("LB_TARGET"); got != "10.10.10.2" {
+	if got := e.envValue("LB_IP"); got != "10.10.10.2" {
 		t.Fatalf("env not updated for Client A: %q", got)
 	}
 
@@ -580,7 +600,7 @@ func TestShellInit(t *testing.T) {
 		"lootbox()",
 		`command lootbox "$@"`,
 		"PROMPT_COMMAND",
-		"unset LB_TARGET LB_DOMAIN LB_USER LB_PASS LHOST LPORT",
+		"unset LB_TARGET LB_DOMAIN LB_IP LB_URL LB_USER LB_PASS LHOST LPORT",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("bash shell-init missing %q:\n%s", want, out)
@@ -597,11 +617,11 @@ func TestShellInit(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		bash, err := exec.LookPath("bash")
 		if err == nil {
-			envLine := "export LB_TARGET=10.0.0.1\nunset LB_DOMAIN\nunset LB_USER\nunset LB_PASS\nunset LHOST\nunset LPORT\n"
+			envLine := "export LB_IP=10.0.0.1\nunset LB_URL\nunset LB_USER\nunset LB_PASS\nunset LHOST\nunset LPORT\n"
 			if err := os.WriteFile(e.envPath, []byte(envLine), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			script := out + "\n__lootbox_sync_env\nprintf '%s|%s\\n' \"$LB_TARGET\" \"${LB_DOMAIN-unset}\"\n"
+			script := out + "\n__lootbox_sync_env\nprintf '%s|%s\\n' \"$LB_IP\" \"${LB_URL-unset}\"\n"
 			cmd := exec.Command(bash, "-c", script)
 			combined, err := cmd.CombinedOutput()
 			if err != nil {
@@ -615,7 +635,7 @@ func TestShellInit(t *testing.T) {
 			if err := os.Remove(e.envPath); err != nil {
 				t.Fatal(err)
 			}
-			script = out + "\nLB_TARGET=stale\nLB_DOMAIN=stale\n__lootbox_sync_env\nprintf '%s|%s\\n' \"${LB_TARGET-unset}\" \"${LB_DOMAIN-unset}\"\n"
+			script = out + "\nLB_IP=stale\nLB_URL=stale\n__lootbox_sync_env\nprintf '%s|%s\\n' \"${LB_IP-unset}\" \"${LB_URL-unset}\"\n"
 			cmd = exec.Command(bash, "-c", script)
 			combined, err = cmd.CombinedOutput()
 			if err != nil {
@@ -628,11 +648,11 @@ func TestShellInit(t *testing.T) {
 			// The lootbox function wrapper refreshes the environment after a command.
 			fakeBin := t.TempDir()
 			fake := filepath.Join(fakeBin, "lootbox")
-			fakeScript := "#!/bin/sh\nprintf 'export LB_TARGET=wrapped\\n' > \"$FAKE_ENV_FILE\"\n"
+			fakeScript := "#!/bin/sh\nprintf 'export LB_IP=wrapped\\n' > \"$FAKE_ENV_FILE\"\n"
 			if err := os.WriteFile(fake, []byte(fakeScript), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			script = out + "\nlootbox anything\nprintf '%s' \"$LB_TARGET\"\n"
+			script = out + "\nlootbox anything\nprintf '%s' \"$LB_IP\"\n"
 			cmd = exec.Command(bash, "-c", script)
 			cmd.Env = append(os.Environ(),
 				"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -644,7 +664,7 @@ func TestShellInit(t *testing.T) {
 				t.Fatalf("bash wrapper failed: %v\n%s", err, combined)
 			}
 			if got := strings.TrimSpace(string(combined)); got != "wrapped" {
-				t.Fatalf("wrapper did not refresh LB_TARGET, got %q", got)
+				t.Fatalf("wrapper did not refresh LB_IP, got %q", got)
 			}
 		}
 	}
@@ -673,5 +693,28 @@ func TestShellInit(t *testing.T) {
 
 	if _, err := e.run("shell-init", "fish"); err == nil || !strings.Contains(err.Error(), "unsupported shell") {
 		t.Fatalf("expected unsupported shell error, got %v", err)
+	}
+}
+
+func TestHostCombineCLI(t *testing.T) {
+	e := newCLIEnv(t)
+	e.mustRun("host", "add", "10.10.10.10", "--note", "server")
+	e.mustRun("host", "add", "--url", "https://web.test", "--note", "app")
+	out := e.mustRun("host", "combine", "1", "2")
+	if !strings.Contains(out, "Combined hosts into #1: 10.10.10.10 / https://web.test - server; app") {
+		t.Fatalf("unexpected combine output: %q", out)
+	}
+	if got := e.envValue("LB_IP"); got != "10.10.10.10" {
+		t.Fatalf("LB_IP = %q", got)
+	}
+	if got := e.envValue("LB_URL"); got != "https://web.test" {
+		t.Fatalf("LB_URL = %q", got)
+	}
+	out = e.mustRun("host", "list")
+	if strings.Count(out, "#") != 1 {
+		t.Fatalf("expected one host after combine: %q", out)
+	}
+	if _, err := e.run("host", "combine", "1", "99"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected combine not found error, got %v", err)
 	}
 }
