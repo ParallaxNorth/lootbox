@@ -21,7 +21,7 @@ func TestEncryptDecryptAndSaveRoundTrip(t *testing.T) {
 	if _, err := s.AddHost("10.10.10.10", "", "initial", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddCredential("alice", "supersecret", "share", false); err != nil {
+	if _, err := s.AddCredential("alice", "supersecret", "", "", "share", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := Save(s, statePath); err != nil {
@@ -121,7 +121,7 @@ func TestDeactivateKeepsEntriesAndRemovesEnvFile(t *testing.T) {
 	s := Default()
 	s.AddHost("10.10.10.10", "", "note", false)
 	s.AddHost("", "corp.local", "", false)
-	s.AddCredential("alice", "s3cret", "", false)
+	s.AddCredential("alice", "s3cret", "", "", "", false)
 	s.SetLHost("10.10.14.20")
 	s.SetLPort("4444")
 	if err := Save(s, statePath); err != nil {
@@ -221,13 +221,16 @@ func TestSanitizeAndControlCharacterValidation(t *testing.T) {
 	}
 
 	s := Default()
-	item, err := s.AddCredential("alice", "topsecret", "note", false)
+	item, err := s.AddCredential("alice", "topsecret", "HASHVALUE", "CORP", "note", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	desc := DescribeMasked(KindCredential, item)
-	if strings.Contains(desc, "topsecret") || !strings.Contains(desc, "alice") {
+	if strings.Contains(desc, "topsecret") || strings.Contains(desc, "HASHVALUE") || !strings.Contains(desc, `CORP\alice`) {
 		t.Fatalf("DescribeMasked leaked or missing data: %q", desc)
+	}
+	if full := Describe(KindCredential, item); !strings.Contains(full, "topsecret") || !strings.Contains(full, "HASHVALUE") || !strings.Contains(full, `CORP\alice`) {
+		t.Fatalf("Describe missing credential fields: %q", full)
 	}
 	if desc := Describe(KindCredential, Item{ID: 1, Username: "alice\x1b[31m", Password: "p\x1b[0m"}); strings.ContainsAny(desc, "\x1b") || strings.Contains(desc, "\x1b") {
 		t.Fatalf("Describe should sanitize control sequences: %q", desc)

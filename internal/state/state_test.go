@@ -60,11 +60,11 @@ func TestHostsCredentialsAndNotes(t *testing.T) {
 		t.Fatalf("deleting active host should clear active host")
 	}
 
-	c1, err := s.AddCredential("alice", "Password123!", "found in share", false)
+	c1, err := s.AddCredential("alice", "Password123!", "NTLM-HASH", "CORP", "found in share", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c2, err := s.AddCredential("guest", "", "anonymous", false)
+	c2, err := s.AddCredential("guest", "", "", "", "anonymous", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,6 +73,12 @@ func TestHostsCredentialsAndNotes(t *testing.T) {
 	}
 	if c2.Password != "" {
 		t.Fatalf("expected empty password, got %q", c2.Password)
+	}
+	if c1.Hash != "NTLM-HASH" || c1.Domain != "CORP" {
+		t.Fatalf("credential hash/domain not preserved: %+v", c1)
+	}
+	if s.Credentials[0].Hash != "NTLM-HASH" || s.Credentials[0].Domain != "CORP" {
+		t.Fatalf("stored credential missing hash/domain: %+v", s.Credentials[0])
 	}
 	if _, err := s.Use(KindCredential, c2.ID); err != nil {
 		t.Fatal(err)
@@ -151,16 +157,28 @@ func TestHostValidationDuplicatesAndCombine(t *testing.T) {
 
 func TestCredentialsValidationAndNotes(t *testing.T) {
 	s := Default()
-	if _, err := s.AddCredential("alice", "pw", "", false); err != nil {
+	if _, err := s.AddCredential("alice", "pw", "hash1", "CORP", "", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddCredential("alice", "pw", "", false); err == nil || !strings.Contains(err.Error(), "already exists") {
+	if _, err := s.AddCredential("alice", "pw", "hash1", "CORP", "", false); err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("expected duplicate credential error, got %v", err)
 	}
-	if _, err := s.AddCredential("alice", "other", "", false); err != nil {
+	if _, err := s.AddCredential("alice", "other", "hash1", "CORP", "", false); err != nil {
 		t.Fatalf("different password should be allowed: %v", err)
 	}
-	if _, err := s.AddCredential("", "pw", "", false); err == nil {
+	if _, err := s.AddCredential("alice", "pw", "hash2", "CORP", "", false); err != nil {
+		t.Fatalf("different hash should be allowed: %v", err)
+	}
+	if _, err := s.AddCredential("alice", "pw", "hash1", "OTHER", "", false); err != nil {
+		t.Fatalf("different domain should be allowed: %v", err)
+	}
+	if _, err := s.AddCredential("bad", "pw", "bad\x1bhash", "", "", false); err == nil || !strings.Contains(err.Error(), "control characters") {
+		t.Fatalf("expected hash control character error, got %v", err)
+	}
+	if _, err := s.AddCredential("bad", "pw", "", "bad\ndomain", "", false); err == nil || !strings.Contains(err.Error(), "single line") {
+		t.Fatalf("expected domain validation error, got %v", err)
+	}
+	if _, err := s.AddCredential("", "pw", "", "", "", false); err == nil {
 		t.Fatalf("expected empty username error")
 	}
 	if _, err := s.Use(KindHost, 99); err == nil || !strings.Contains(err.Error(), "not found") {
@@ -240,7 +258,7 @@ func TestEnvScriptHostVariablesClearMissingValues(t *testing.T) {
 	ipHost, _ := s.AddHost("10.10.10.10", "", "", false)
 	urlHost, _ := s.AddHost("", "corp.local", "", false)
 	bothHost, _ := s.AddHost("10.10.10.20", "web.corp.local", "", false)
-	s.AddCredential("alice", "p@ss'word $1", "", false)
+	s.AddCredential("alice", "p@ss'word $1", "", "", "", false)
 	s.SetLHost("10.10.14.20")
 	s.SetLPort("4444")
 
@@ -382,14 +400,14 @@ func TestLoadNormalizationNewSchema(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "lootbox.json")
 	content := `{
-  "version": 2,
+  "version": 3,
   "hosts": [
     {"id": 3, "ip": "10.0.0.1", "url": "", "note": null},
     {"id": 4, "ip": "", "url": "web.local", "note": "web"}
   ],
   "active_host": "3",
   "credentials": [
-    {"id": 2, "username": "bob", "password": 123, "note": "from share"}
+    {"id": 2, "username": "bob", "password": 123, "hash": "deadbeef", "domain": "CORP", "note": "from share"}
   ],
   "active_credential": "bogus",
   "lhost": "10.0.0.5",
@@ -408,7 +426,7 @@ func TestLoadNormalizationNewSchema(t *testing.T) {
 	if s.ActiveHost == nil || *s.ActiveHost != 3 {
 		t.Fatalf("unexpected active host: %+v", s.ActiveHost)
 	}
-	if len(s.Credentials) != 1 || s.Credentials[0].Password != "123" || s.Credentials[0].Note != "from share" {
+	if len(s.Credentials) != 1 || s.Credentials[0].Password != "123" || s.Credentials[0].Hash != "deadbeef" || s.Credentials[0].Domain != "CORP" || s.Credentials[0].Note != "from share" {
 		t.Fatalf("unexpected credentials: %+v", s.Credentials)
 	}
 	if s.ActiveCredential != nil {
@@ -462,7 +480,7 @@ func TestLegacyStateMigration(t *testing.T) {
 	if s.ActiveHost == nil || *s.ActiveHost != 1 {
 		t.Fatalf("active_host = %v", s.ActiveHost)
 	}
-	if len(s.Credentials) != 1 || s.Credentials[0].Password != "123" {
+	if len(s.Credentials) != 1 || s.Credentials[0].Password != "123" || s.Credentials[0].Hash != "" || s.Credentials[0].Domain != "" {
 		t.Fatalf("credentials not migrated: %+v", s.Credentials)
 	}
 	if s.ActiveCredential == nil || *s.ActiveCredential != 2 {

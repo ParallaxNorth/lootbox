@@ -234,6 +234,8 @@ func newCollectionCmd(a *app, name string, aliases []string, kind state.Kind) *c
 		passwordStdin bool
 		ipFlag        string
 		urlFlag       string
+		hashFlag      string
+		domainFlag    string
 	)
 	addCmd := &cobra.Command{
 		Use:   "add",
@@ -245,6 +247,8 @@ func newCollectionCmd(a *app, name string, aliases []string, kind state.Kind) *c
 		addCmd.Flags().StringVarP(&password, "password", "p", "", "password (prompted if omitted on a terminal; note: visible in shell history)")
 		addCmd.Flags().StringVar(&passAlt, "pass", "", "alias for --password")
 		addCmd.Flags().BoolVar(&passwordStdin, "password-stdin", false, "read password from stdin")
+		addCmd.Flags().StringVar(&hashFlag, "hash", "", "password hash (for example NTLM/bcrypt)")
+		addCmd.Flags().StringVar(&domainFlag, "domain", "", "domain/AD domain for the credential")
 	} else {
 		addCmd.Use = "add [value]"
 		addCmd.Args = cobra.MaximumNArgs(1)
@@ -287,7 +291,7 @@ func newCollectionCmd(a *app, name string, aliases []string, kind state.Kind) *c
 					pw = ""
 				}
 			}
-			item, err = a.state.AddCredential(args[0], pw, note, activate)
+			item, err = a.state.AddCredential(args[0], pw, hashFlag, domainFlag, note, activate)
 		} else {
 			ip, hostURL := ipFlag, urlFlag
 			if len(args) == 1 {
@@ -513,7 +517,11 @@ func cmdStatus(w io.Writer, a *app) error {
 		if cred.Note != "" {
 			note = " - " + state.Sanitize(cred.Note)
 		}
-		if _, err := fmt.Fprintf(w, "LB_USER    #%d %s%s\n", cred.ID, state.Sanitize(cred.Username), note); err != nil {
+		username := state.Sanitize(cred.Username)
+		if cred.Domain != "" {
+			username = state.Sanitize(cred.Domain) + `\` + username
+		}
+		if _, err := fmt.Fprintf(w, "LB_USER    #%d %s%s\n", cred.ID, username, note); err != nil {
 			return err
 		}
 		password := cred.Password

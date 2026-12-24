@@ -16,7 +16,7 @@ import (
 )
 
 // Version is the current state file schema version.
-const Version = 2
+const Version = 3
 
 // Kind identifies a collection of loot entries.
 type Kind string
@@ -39,6 +39,8 @@ type Credential struct {
 	ID       int    `json:"id"`
 	Username string `json:"username"`
 	Password string `json:"password"`
+	Hash     string `json:"hash"`
+	Domain   string `json:"domain"`
 	Note     string `json:"note"`
 }
 
@@ -49,6 +51,8 @@ type Item struct {
 	URL      string
 	Username string
 	Password string
+	Hash     string
+	Domain   string
 	Note     string
 }
 
@@ -113,7 +117,7 @@ func (s *State) List(kind Kind) []Item {
 	case KindCredential:
 		out := make([]Item, 0, len(s.Credentials))
 		for _, e := range s.Credentials {
-			out = append(out, Item{ID: e.ID, Username: e.Username, Password: e.Password, Note: e.Note})
+			out = append(out, Item{ID: e.ID, Username: e.Username, Password: e.Password, Hash: e.Hash, Domain: e.Domain, Note: e.Note})
 		}
 		return out
 	default:
@@ -281,21 +285,31 @@ func (s *State) AddHost(ip, url, note string, activate bool) (Item, error) {
 }
 
 // AddCredential adds a credential entry.
-func (s *State) AddCredential(username, password, note string, activate bool) (Item, error) {
+func (s *State) AddCredential(username, password, hash, domain, note string, activate bool) (Item, error) {
 	cleanUser, err := CleanLine(username, "username")
 	if err != nil {
 		return Item{}, err
 	}
+	cleanHash, err := cleanOptionalLine(hash, "hash")
+	if err != nil {
+		return Item{}, err
+	}
+	cleanDomain, err := cleanOptionalLine(domain, "domain")
+	if err != nil {
+		return Item{}, err
+	}
 	for _, existing := range s.Credentials {
-		if existing.Username == cleanUser && existing.Password == password {
+		if existing.Username == cleanUser && existing.Password == password && existing.Hash == cleanHash && existing.Domain == cleanDomain {
 			return Item{}, fmt.Errorf("credential '%s' already exists (#%d)", cleanUser, existing.ID)
 		}
 	}
-	item := Item{ID: s.nextID(KindCredential), Username: cleanUser, Password: password, Note: CleanNote(note)}
+	item := Item{ID: s.nextID(KindCredential), Username: cleanUser, Password: password, Hash: cleanHash, Domain: cleanDomain, Note: CleanNote(note)}
 	s.Credentials = append(s.Credentials, Credential{
 		ID:       item.ID,
 		Username: item.Username,
 		Password: item.Password,
+		Hash:     item.Hash,
+		Domain:   item.Domain,
 		Note:     item.Note,
 	})
 	if activate || s.Active(KindCredential) == nil {
@@ -502,11 +516,18 @@ func (s *State) ClearLPort() {
 func Describe(kind Kind, item Item) string {
 	var text string
 	if kind == KindCredential {
+		user := item.Username
+		if item.Domain != "" {
+			user = item.Domain + `\` + user
+		}
 		password := item.Password
 		if password == "" {
 			password = "(empty)"
 		}
-		text = fmt.Sprintf("%s / %s", item.Username, password)
+		text = fmt.Sprintf("%s / %s", user, password)
+		if item.Hash != "" {
+			text += " / hash " + item.Hash
+		}
 	} else {
 		parts := make([]string, 0, 2)
 		if item.IP != "" {
@@ -852,6 +873,8 @@ func normalize(raw any) (*State, error) {
 			ID:       id,
 			Username: toString(entry["username"]),
 			Password: toString(entry["password"]),
+			Hash:     toString(entry["hash"]),
+			Domain:   toString(entry["domain"]),
 			Note:     toString(entry["note"]),
 		})
 	}

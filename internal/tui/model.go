@@ -292,9 +292,14 @@ func (m *Model) setMessage(msg string, isErr bool) {
 // describe formats an item for UI messages, masking credentials unless the
 // user has explicitly revealed passwords.
 func (m *Model) describe(kind state.Kind, item state.Item) string {
-	if kind == state.KindCredential && !m.reveal && item.Password != "" {
+	if kind == state.KindCredential && !m.reveal {
 		masked := item
-		masked.Password = "••••••••"
+		if masked.Password != "" {
+			masked.Password = "••••••••"
+		}
+		if masked.Hash != "" {
+			masked.Hash = "••••••••"
+		}
 		return state.Describe(kind, masked)
 	}
 	return state.Describe(kind, item)
@@ -518,6 +523,8 @@ func (m *Model) openAdd() tea.Cmd {
 		specs = []fieldSpec{
 			{label: "Username", placeholder: "username"},
 			{label: "Password", placeholder: "optional", password: true},
+			{label: "Hash", placeholder: "optional (NTLM/bcrypt/etc.)"},
+			{label: "Domain", placeholder: "optional (AD domain)"},
 			{label: "Note", placeholder: "optional"},
 		}
 	} else {
@@ -1322,7 +1329,7 @@ func (m *Model) submitForm() tea.Cmd {
 			err  error
 		)
 		if form.kind == state.KindCredential {
-			item, err = m.state.AddCredential(values[0], values[1], values[2], false)
+			item, err = m.state.AddCredential(values[0], values[1], values[2], values[3], values[4], false)
 		} else {
 			item, err = m.state.AddHost(values[0], values[1], values[2], false)
 		}
@@ -1780,7 +1787,7 @@ func (m *Model) collectionLines(kind state.Kind, w, avail int) []string {
 	heights := make([]int, len(entries))
 	for i, entry := range entries {
 		heights[i] = 2
-		if entry.Note != "" {
+		if entry.Note != "" || (kind == state.KindCredential && entry.Hash != "") {
 			heights[i] = 3
 		}
 	}
@@ -1852,6 +1859,8 @@ func (m *Model) entryBlock(kind state.Kind, item state.Item, active, selected bo
 	item.URL = state.Sanitize(item.URL)
 	item.Username = state.Sanitize(item.Username)
 	item.Password = state.Sanitize(item.Password)
+	item.Hash = state.Sanitize(item.Hash)
+	item.Domain = state.Sanitize(item.Domain)
 	item.Note = state.Sanitize(item.Note)
 	passwordDisplay := ""
 	rightPlain := ""
@@ -1903,6 +1912,8 @@ func (m *Model) entryBlock(kind state.Kind, item state.Item, active, selected bo
 	rawValue := item.Username
 	if kind == state.KindHost {
 		rawValue = hostDisplayText(item.IP, item.URL)
+	} else if item.Domain != "" {
+		rawValue = item.Domain + `\` + item.Username
 	}
 	value := truncate(rawValue, valueMax)
 	leftPlain := prefix + marker + " " + idCell + " " + value
@@ -1913,7 +1924,19 @@ func (m *Model) entryBlock(kind state.Kind, item state.Item, active, selected bo
 			line1 += strings.Repeat(" ", max(1, width-ansi.StringWidth(line1)-rightW)) + rightPlain
 		}
 		block := []string{selectedStyle.Width(width).Render(padPlain(line1, width))}
-		if item.Note != "" {
+		if kind == state.KindCredential && item.Hash != "" {
+			hashDisplay := item.Hash
+			if !m.reveal {
+				hashDisplay = "••••••••"
+			}
+			second := "hash " + hashDisplay
+			if item.Note != "" {
+				second += "  — " + item.Note
+			}
+			indent := strings.Repeat(" ", fixedWidth)
+			secondLine := indent + truncate(second, max(1, width-fixedWidth))
+			block = append(block, selectedNoteStyle.Width(width).Render(padPlain(secondLine, width)))
+		} else if item.Note != "" {
 			indent := strings.Repeat(" ", fixedWidth)
 			noteLine := indent + truncate(item.Note, max(1, width-fixedWidth))
 			block = append(block, selectedNoteStyle.Width(width).Render(padPlain(noteLine, width)))
@@ -1928,8 +1951,21 @@ func (m *Model) entryBlock(kind state.Kind, item state.Item, active, selected bo
 	leftStyled := mutedStyle.Render(prefix) + markerStyled + mutedStyle.Render(" ") +
 		mutedStyle.Render(idCell) + mutedStyle.Render(" ") + boldTextStyle.Render(value)
 	block := []string{joinLeftRight(leftStyled, rightStyled, width)}
-	if item.Note != "" {
-		indent := strings.Repeat(" ", fixedWidth)
+	indent := strings.Repeat(" ", fixedWidth)
+	if kind == state.KindCredential && item.Hash != "" {
+		hashDisplay := item.Hash
+		hashStyle := mutedStyle
+		if m.reveal {
+			hashStyle = accent2Style
+		} else {
+			hashDisplay = "••••••••"
+		}
+		second := mutedStyle.Render("hash ") + hashStyle.Render(truncate(hashDisplay, max(4, width/3)))
+		if item.Note != "" {
+			second += mutedItalicStyle.Render("  — " + truncate(item.Note, max(1, width-fixedWidth-len(hashDisplay)-8)))
+		}
+		block = append(block, truncate(indent+second, width))
+	} else if item.Note != "" {
 		note := mutedItalicStyle.Render(truncate(item.Note, max(1, width-fixedWidth)))
 		block = append(block, truncate(indent+note, width))
 	}
@@ -2261,8 +2297,9 @@ func (m *Model) formView() string {
 	width := m.modalContentWidth()
 	var lines []string
 	lines = append(lines, accentStyle.Render(form.title), "")
+	spaced := len(form.fields) <= 3
 	for i := range form.fields {
-		if i > 0 {
+		if i > 0 && spaced {
 			lines = append(lines, "")
 		}
 		if i == form.focus {

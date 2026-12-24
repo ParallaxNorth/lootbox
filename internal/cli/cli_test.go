@@ -718,3 +718,23 @@ func TestHostCombineCLI(t *testing.T) {
 		t.Fatalf("expected combine not found error, got %v", err)
 	}
 }
+
+func TestCredentialHashAndDomainCLI(t *testing.T) {
+	e := newCLIEnv(t)
+	out := e.mustRun("cred", "add", "alice", "--password", "pw", "--hash", "NTLM123", "--domain", "CORP", "--note", "dom")
+	if strings.Contains(out, "pw") || strings.Contains(out, "NTLM123") || !strings.Contains(out, `CORP\alice`) || !strings.Contains(out, "••••••••") {
+		t.Fatalf("cred add output should mask secrets and show domain: %q", out)
+	}
+	status := e.mustRun("status")
+	if strings.Contains(status, "NTLM123") || !strings.Contains(status, `CORP\alice`) {
+		t.Fatalf("status should show domain and mask hash: %q", status)
+	}
+	list := e.mustRun("cred", "list")
+	if strings.Contains(list, "NTLM123") || strings.Contains(list, "pw") || !strings.Contains(list, "hash ••••••••") {
+		t.Fatalf("cred list should mask hash: %q", list)
+	}
+	revealed := e.mustRun("cred", "list", "--reveal")
+	if !strings.Contains(revealed, "NTLM123") || !strings.Contains(revealed, "alice / pw") {
+		t.Fatalf("cred list --reveal missing hash/password: %q", revealed)
+	}
+}

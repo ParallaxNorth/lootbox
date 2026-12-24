@@ -696,8 +696,13 @@ func Sanitize(s string) string {
 
 // DescribeMasked formats an entry for display with credentials masked.
 func DescribeMasked(kind Kind, item Item) string {
-	if kind == KindCredential && item.Password != "" {
-		item.Password = "••••••••"
+	if kind == KindCredential {
+		if item.Password != "" {
+			item.Password = "••••••••"
+		}
+		if item.Hash != "" {
+			item.Hash = "••••••••"
+		}
 	}
 	return Describe(kind, item)
 }

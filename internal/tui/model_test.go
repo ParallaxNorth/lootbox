@@ -74,7 +74,7 @@ func TestViewLayoutAndPasswordMasking(t *testing.T) {
 	if _, err := m.state.AddHost("", "corp.local", "main AD", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.state.AddCredential("alice", "supersecret", "from share", false); err != nil {
+	if _, err := m.state.AddCredential("alice", "supersecret", "", "", "from share", false); err != nil {
 		t.Fatal(err)
 	}
 	m.state.SetLHost("10.10.14.20")
@@ -211,7 +211,7 @@ func TestAddCredentialAndEditNote(t *testing.T) {
 	sendRune(m, '2')
 	enterList(t, m)
 	sendRune(m, 'a')
-	if m.form == nil || m.form.title != "Add credential" || len(m.form.fields) != 3 {
+	if m.form == nil || m.form.title != "Add credential" || len(m.form.fields) != 5 {
 		t.Fatalf("unexpected credential form: %+v", m.form)
 	}
 	if m.form.fields[1].EchoMode != 1 { // textinput.EchoPassword
@@ -219,21 +219,31 @@ func TestAddCredentialAndEditNote(t *testing.T) {
 	}
 	m.form.fields[0].SetValue("alice")
 	m.form.fields[1].SetValue("s3cret!")
-	m.form.fields[2].SetValue("from share")
+	m.form.fields[2].SetValue("NTLM-HASH")
+	m.form.fields[3].SetValue("CORP")
+	m.form.fields[4].SetValue("from share")
 	sendKey(m, tea.KeyCtrlS)
 	if m.modal != modalNone {
-		t.Fatalf("credential form should close, err=%q", m.form.err)
+		t.Fatalf("credential form should close")
 	}
-	if len(m.state.Credentials) != 1 || m.state.Credentials[0].Username != "alice" || m.state.Credentials[0].Password != "s3cret!" {
+	if len(m.state.Credentials) != 1 || m.state.Credentials[0].Username != "alice" ||
+		m.state.Credentials[0].Password != "s3cret!" || m.state.Credentials[0].Hash != "NTLM-HASH" ||
+		m.state.Credentials[0].Domain != "CORP" {
 		t.Fatalf("unexpected credentials: %+v", m.state.Credentials)
 	}
 	view := m.View()
-	if strings.Contains(view, "s3cret!") || !strings.Contains(view, "alice") {
-		t.Fatalf("credential should be masked in list:\n%s", view)
+	if strings.Contains(view, "s3cret!") || strings.Contains(view, "NTLM-HASH") || !strings.Contains(view, `CORP\alice`) {
+		t.Fatalf("credential password/hash should be masked and domain shown in list:\n%s", view)
 	}
 	if !strings.Contains(view, "Added credential #1") {
 		t.Fatalf("unexpected message %q", m.message)
 	}
+	sendRune(m, 'p')
+	view = m.View()
+	if !strings.Contains(view, "NTLM-HASH") || !strings.Contains(view, "s3cret!") {
+		t.Fatalf("revealed credential should show password and hash:\n%s", view)
+	}
+	sendRune(m, 'p')
 
 	// Edit the note.
 	sendRune(m, 'e')
@@ -439,7 +449,7 @@ func TestResponsiveLayouts(t *testing.T) {
 	if _, err := m.state.AddHost("10.10.10.10", "corp.local", "initial host", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.state.AddCredential("alice", "supersecret", "", false); err != nil {
+	if _, err := m.state.AddCredential("alice", "supersecret", "", "", "", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -518,7 +528,7 @@ func TestUsesTerminalPaletteColors(t *testing.T) {
 func TestSidebarActiveSectionsHaveLineBreaks(t *testing.T) {
 	m, _ := newTestModel(t, 100, 30)
 	m.state.AddHost("10.10.10.10", "corp.local", "", false)
-	m.state.AddCredential("alice", "secret", "", false)
+	m.state.AddCredential("alice", "secret", "", "", "", false)
 	m.state.SetLHost("10.10.14.20")
 	m.state.SetLPort("4444")
 
@@ -621,7 +631,7 @@ func TestNestedFocusNavigation(t *testing.T) {
 	m, _ := newTestModel(t, 100, 30)
 	m.state.AddHost("10.10.10.10", "", "one", false)
 	m.state.AddHost("10.10.10.25", "", "two", false)
-	m.state.AddCredential("alice", "pw", "", false)
+	m.state.AddCredential("alice", "pw", "", "", "", false)
 
 	if m.focusList {
 		t.Fatalf("initial focus should be on the collection sidebar")
@@ -756,7 +766,7 @@ func TestSettingsEncryptWithPassphrase(t *testing.T) {
 	if _, err := m.state.AddHost("10.10.10.10", "", "initial", false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.state.AddCredential("alice", "topsecret", "", false); err != nil {
+	if _, err := m.state.AddCredential("alice", "topsecret", "", "", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.save(); err != nil {
@@ -830,7 +840,7 @@ func TestSettingsEncryptWithPassphrase(t *testing.T) {
 
 func TestSettingsEncryptWithPasswordFile(t *testing.T) {
 	m, statePath := newTestModel(t, 100, 30)
-	if _, err := m.state.AddCredential("alice", "file-secret", "", false); err != nil {
+	if _, err := m.state.AddCredential("alice", "file-secret", "", "", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.save(); err != nil {
@@ -1099,7 +1109,7 @@ func TestSwitchToEncryptedLootboxUnlocks(t *testing.T) {
 	if m.modal != modalNone || m.workspace.ActiveName() != "Vault" {
 		t.Fatalf("failed to create Vault lootbox: modal=%v active=%q", m.modal, m.workspace.ActiveName())
 	}
-	if _, err := m.state.AddCredential("alice", "vaultsecret", "", false); err != nil {
+	if _, err := m.state.AddCredential("alice", "vaultsecret", "", "", "", false); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.save(); err != nil {
@@ -1244,7 +1254,7 @@ func TestDeactivateAndNukeShortcuts(t *testing.T) {
 	m, statePath := newTestModel(t, 100, 30)
 	m.state.AddHost("10.10.10.10", "", "keep", false)
 	m.state.AddHost("", "corp.local", "", false)
-	m.state.AddCredential("alice", "topsecret", "", false)
+	m.state.AddCredential("alice", "topsecret", "", "", "", false)
 	m.state.SetLHost("10.10.14.20")
 	m.state.SetLPort("4444")
 	if err := m.save(); err != nil {

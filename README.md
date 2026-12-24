@@ -279,7 +279,12 @@ listings.
 lootbox cred add alice --note "share"                 # prompts without echo
 printf '%s\n' 's3cret!' | lootbox cred add alice --password-stdin --note "share"
 lootbox cred add guest --password ""                  # empty password (scripts)
+lootbox cred add svc --password 'pw' --hash 'NTLM...' --domain CORP --note "AD service"
 ```
+
+Credentials have `username`, `password`, `hash`, `domain`, and `note` fields;
+hash and domain are optional. Hashes are masked like passwords in listings and
+message output, and shown with `--reveal`.
 
 Passwords are masked as `••••••••` in `status`, `cred list`, and command
 messages by default. Use the global `--reveal` flag when you explicitly need
@@ -396,14 +401,14 @@ is still recommended.
 - Active environment variables and decrypted values necessarily exist in
   process memory while in use; don't run on untrusted machines.
 
-The current JSON schema (version 2) is:
+The current JSON schema (version 3) is:
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "hosts": [{"id": 1, "ip": "10.10.10.10", "url": "corp.local", "note": "initial host"}],
   "active_host": 1,
-  "credentials": [{"id": 1, "username": "alice", "password": "s3cret!", "note": "share"}],
+  "credentials": [{"id": 1, "username": "alice", "password": "s3cret!", "hash": "", "domain": "CORP", "note": "share"}],
   "active_credential": 1,
   "lhost": "10.10.14.20",
   "lport": "4444"
