@@ -1,0 +1,15 @@
+# Build artifacts
+/dist/
+/lootbox
+/lootbox.exe
+
+# Test and coverage output
+*.test
+coverage.out
+coverage.txt
+
+# Editor and OS files
+.DS_Store
+*.swp
+.idea/
+.vscode/

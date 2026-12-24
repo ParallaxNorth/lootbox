@@ -1,0 +1,68 @@
+# GoReleaser configuration for lootbox.
+# Docs: https://goreleaser.com
+version: 2
+
+project_name: lootbox
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: lootbox
+    main: .
+    binary: lootbox
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/ParallaxNorth/lootbox/internal/version.Version={{ .Version }}
+      - -X github.com/ParallaxNorth/lootbox/internal/version.Commit={{ .ShortCommit }}
+      - -X github.com/ParallaxNorth/lootbox/internal/version.Date={{ .Date }}
+
+archives:
+  - id: lootbox
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    files:
+      - README.md
+      - LICENSE
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+changelog:
+  sort: asc
+  use: github
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
+      - "^chore:"
+      - "^build:"
+      - "Merge pull request"
+      - "Merge remote-tracking branch"
+
+release:
+  draft: false
+  prerelease: auto
+  replace_existing_artifacts: true
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
